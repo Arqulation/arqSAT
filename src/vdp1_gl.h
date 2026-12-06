@@ -51,6 +51,9 @@ struct Vdp1GlLine {
 
 // On the device the host made (and with every call below on the thread it draws on). scale 1 to 8.
 bool vdp1GlInit(GfxDevice* device, int scale, char* error, size_t errorSize);
+// Or the same drawn by the CPU, for the software renderer at a higher resolution (the GPU's own calls
+// below, vdp1GlShow, vdp2GlCompose and vdp1GlTarget, do nothing then).
+bool vdp1GlInitCpu(int scale);
 void vdp1GlShutdown(void);
 bool vdp1GlOn(void);
 int vdp1GlScale(void);

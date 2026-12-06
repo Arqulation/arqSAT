@@ -54,6 +54,10 @@ static struct {
 	bool readStale;
 	GfxReadback* readback;
 	const uint16_t* read;  // the displayed frame buffer as read back: readWidth * scale words a row
+	// Drawn by the CPU instead (vdp1GlInitCpu): the frame buffers and what's under a command, FB_W * scale
+	// words a row.
+	bool cpu;
+	uint16_t *cpuFb[2], *cpuBack;
 } G = { .shown = 1, .open = -1 };
 
 // At 1x, the commands' own lines (vdp1GlDrawLines): vdp1lines.comp steps each into a list of the pixels
@@ -254,6 +258,24 @@ bool vdp1GlInit(GfxDevice* device, int scale, char* error, size_t errorSize)
 	return G.on;
 }
 
+bool vdp1GlInitCpu(int scale)
+{
+	vdp1GlShutdown();
+	G.scale = scale < 1 ? 1 : scale > 8 ? 8 : scale;
+	const size_t words = (size_t) FB_W * FB_H * G.scale * G.scale;
+	G.cpu = true;
+	G.cpuFb[0] = calloc(words, sizeof *G.cpuFb[0]);
+	G.cpuFb[1] = calloc(words, sizeof *G.cpuFb[1]);
+	G.cpuBack = calloc(words, sizeof *G.cpuBack);
+	G.verts = malloc((size_t) VERTS_MOST * VERTEX_FLOATS * sizeof(float));
+	G.atlas = malloc((size_t) ATLAS_W * ATLAS_H * sizeof *G.atlas);
+	G.on = G.cpuFb[0] && G.cpuFb[1] && G.cpuBack && G.verts && G.atlas;
+	if (!G.on) {
+		vdp1GlShutdown();
+	}
+	return G.on;
+}
+
 void vdp1GlShutdown(void)
 {
 	if (D) {
@@ -297,6 +319,9 @@ void vdp1GlShutdown(void)
 	memset(&T, 0, sizeof T);
 	free(G.verts);
 	free(G.atlas);
+	free(G.cpuFb[0]);
+	free(G.cpuFb[1]);
+	free(G.cpuBack);
 	memset(&G, 0, sizeof G);
 	G.shown = 1;
 	G.open = -1;
@@ -349,12 +374,17 @@ static void atlasUpload(void)
 }
 
 static void flushLines(void);
+static void cpuDraw(void);
 
 // The waiting commands drawn, in their order, in one go.
 static void flush(void)
 {
 	flushLines();
 	if (!G.nverts) {
+		return;
+	}
+	if (G.cpu) {
+		cpuDraw();
 		return;
 	}
 	atlasUpload();
@@ -396,9 +426,17 @@ void vdp1GlUpload(int which, const uint16_t* fb)
 		return;
 	}
 	flush();
+	const int s = G.scale;
+	if (G.cpu) {
+		for (int y = 0; y < FB_H * s; y++) {
+			for (int x = 0; x < FB_W * s; x++) {
+				G.cpuFb[which][(size_t) y * FB_W * s + x] = fb[((y / s) << 9) + x / s];
+			}
+		}
+		return;
+	}
 	passOff();
 	// A line at a time, each pixel a square of the scale.
-	const int s = G.scale;
 	uint16_t* row = malloc((size_t) FB_W * s * s * sizeof *row);
 	if (!row) {
 		return;
@@ -424,10 +462,19 @@ void vdp1GlErase(int which, int x0, int y0, int x1, int y1, uint16_t word)
 		return;
 	}
 	flush();
-	passOn(which);
 	const int s = G.scale;
 	x1 = x1 > FB_W ? FB_W : x1;
 	y1 = y1 >= FB_H ? FB_H - 1 : y1;
+	if (G.cpu) {
+		for (int y = y0 * s; y < (y1 + 1) * s; y++) {
+			uint16_t* row = G.cpuFb[which] + (size_t) y * FB_W * s;
+			for (int x = x0 * s; x < x1 * s; x++) {
+				row[x] = word;
+			}
+		}
+		return;
+	}
+	passOn(which);
 	gfxClearRect(D, 0, x0 * s, y0 * s, (x1 - x0) * s, (y1 - y0 + 1) * s, (const float[4]) { (float) word, 0, 0, 0 });
 }
 
@@ -449,6 +496,13 @@ bool vdp1GlLine(int line, int width, uint16_t* rows)
 	}
 	const int s = G.scale, w = FB_W * s;
 	width = width > FB_W ? FB_W : width;
+	if (G.cpu) {
+		flush();
+		for (int r = 0; r < s; r++) {
+			memcpy(rows + (size_t) r * w, G.cpuFb[G.shown] + ((size_t) (line & 0xFF) * s + r) * w, (size_t) width * s * sizeof *rows);
+		}
+		return true;
+	}
 	if (G.readStale || width > G.readWidth || !G.read) {
 		// (Only as wide as the picture shows.)
 		flush();
@@ -516,6 +570,45 @@ static bool atlasPlace(const struct Vdp1GlQuad* q, int* x, int* y)
 	return true;
 }
 
+// A quad into the batch, grid x grid cells of two triangles each: its corners A, B, C, D, their texels and
+// shading spread evenly as the VDP1's lines from edge to edge spread them (two triangles would bend a
+// distorted sprite's texture), then what its command draws with.
+static void emitQuad(const float x[4], const float y[4], const float u[4], const float v[4], const float (*gr)[3], int grid, const float tail[8])
+{
+	for (int j = 0; j < grid; j++) {
+		for (int i = 0; i < grid; i++) {
+			static const int corner[6][2] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 0 }, { 1, 1 }, { 0, 1 } };
+			for (int k = 0; k < 6; k++) {
+				const float a = (float) (i + corner[k][0]) / grid, b = (float) (j + corner[k][1]) / grid;
+				const float w[4] = { (1 - a) * (1 - b), a * (1 - b), a * b, (1 - a) * b };
+				float* to = G.verts + (size_t) G.nverts++ * VERTEX_FLOATS;
+				to[0] = w[0] * x[0] + w[1] * x[1] + w[2] * x[2] + w[3] * x[3];
+				to[1] = w[0] * y[0] + w[1] * y[1] + w[2] * y[2] + w[3] * y[3];
+				to[2] = w[0] * u[0] + w[1] * u[1] + w[2] * u[2] + w[3] * u[3];
+				to[3] = w[0] * v[0] + w[1] * v[1] + w[2] * v[2] + w[3] * v[3];
+				for (int c = 0; c < 3; c++) {
+					to[4 + c] = w[0] * gr[0][c] + w[1] * gr[1][c] + w[2] * gr[2][c] + w[3] * gr[3][c];
+				}
+				memcpy(to + 7, tail, 8 * sizeof *tail);
+			}
+		}
+	}
+}
+
+// What's under a command that reads the frame buffer (scaled pixels x0 to x1, y0 to y1), copied for it.
+static void backCopy(int which, int x0, int y0, int x1, int y1)
+{
+	if (G.cpu) {
+		const size_t w = (size_t) FB_W * G.scale;
+		for (int y = y0; y < y1; y++) {
+			memcpy(G.cpuBack + y * w + x0, G.cpuFb[which] + y * w + x0, (size_t) (x1 - x0) * sizeof *G.cpuBack);
+		}
+		return;
+	}
+	passOff();
+	gfxCopyTexture(D, G.back, x0, y0, G.fb[which], x0, y0, x1 - x0, y1 - y0);
+}
+
 void vdp1GlDraw(int which, const struct Vdp1GlQuad* q)
 {
 	if (!G.on) {
@@ -535,7 +628,11 @@ void vdp1GlDraw(int which, const struct Vdp1GlQuad* q)
 	}
 	if (mode & 0x400) flags |= (mode & 0x200) ? F_CLIP_OUT : F_CLIP_IN;
 
-	// The corners in frame buffer pixels.
+	// The corners in frame buffer pixels. A distorted quad's are its corner pixels' centres, with a rim
+	// around it (rimmed) taking in the rest of the pixels its edges pass through, as the VDP1's lines do:
+	// the same for each quad that shares an edge, so nothing behind shows between them.
+	const bool flat = !q->line && q->x[0] == q->x[3] && q->x[1] == q->x[2] && q->y[0] == q->y[1] && q->y[3] == q->y[2];
+	const bool rimmed = !q->line && !flat;
 	float px[4], py[4];
 	if (q->line) {
 		// A line as a strip one pixel wide between its end pixels' centres, half a pixel past each.
@@ -556,6 +653,11 @@ void vdp1GlDraw(int which, const struct Vdp1GlQuad* q)
 		px[1] = x1 + ex + nx; py[1] = y1 + ey + ny;
 		px[2] = x1 + ex - nx; py[2] = y1 + ey - ny;
 		px[3] = x0 - ex - nx; py[3] = y0 - ey - ny;
+	} else if (rimmed) {
+		for (int i = 0; i < 4; i++) {
+			px[i] = q->x[i] + 0.5f;
+			py[i] = q->y[i] + 0.5f;
+		}
 	} else {
 		const float cx = (q->x[0] + q->x[1] + q->x[2] + q->x[3]) / 4.0f, cy = (q->y[0] + q->y[1] + q->y[2] + q->y[3]) / 4.0f;
 		for (int i = 0; i < 4; i++) {
@@ -563,6 +665,7 @@ void vdp1GlDraw(int which, const struct Vdp1GlQuad* q)
 			py[i] = edge(q->y[i], cy, i >= 2);
 		}
 	}
+	const float rim = rimmed ? 0.5f : 0.0f;
 	float minX = px[0], maxX = px[0], minY = py[0], maxY = py[0];
 	for (int i = 1; i < 4; i++) {
 		minX = px[i] < minX ? px[i] : minX;
@@ -570,6 +673,10 @@ void vdp1GlDraw(int which, const struct Vdp1GlQuad* q)
 		minY = py[i] < minY ? py[i] : minY;
 		maxY = py[i] > maxY ? py[i] : maxY;
 	}
+	minX -= rim;
+	maxX += rim;
+	minY -= rim;
+	maxY += rim;
 	// The system clip, as the scissor.
 	int sx1 = q->sysClipX + 1, sy1 = q->sysClipY + 1;
 	sx1 = sx1 > FB_W ? FB_W : sx1;
@@ -579,35 +686,36 @@ void vdp1GlDraw(int which, const struct Vdp1GlQuad* q)
 	}
 
 	const bool backdrop = flags & (F_HALF_BG | F_MSB_ON);
-	const bool flat = !q->line && q->x[0] == q->x[3] && q->x[1] == q->x[2] && q->y[0] == q->y[1] && q->y[3] == q->y[2];
 	int grid = 1;
 	if (!flat && !q->line && ((flags & F_TEXTURED) || (flags & F_GOURAUD))) {
 		const float span = (maxX - minX) > (maxY - minY) ? (maxX - minX) : (maxY - minY);
 		grid = (int) (span / 16.0f) + 2;
 		grid = grid > GRID_MOST ? GRID_MOST : grid;
 	}
+	const int verts = grid * grid * 6 + (rimmed ? 8 * 6 : 0);
 	const bool textured = q->w > 0 && q->h > 0;
 	const int tw = textured ? (q->w > 512 ? 512 : q->w) : 0, th = textured ? (q->h > 256 ? 256 : q->h) : 0;
 	// One that reads the frame buffer is drawn alone, after what came before it; else it waits with
 	// the others while there's room for its vertices.
-	if (which != G.batchWhich || backdrop || G.nverts + grid * grid * 6 > VERTS_MOST) {
+	if (which != G.batchWhich || backdrop || G.nverts + verts > VERTS_MOST) {
 		flush();
 	}
 	G.batchWhich = which;
 
-	// Its texture's place in the atlas. u across A to B, v down A to D.
+	// Its texture's place in the atlas. u across A to B, v down A to D: a distorted quad's from its corner
+	// texels' centres, else from edge to edge (just short of its far edges, so a texel of its neighbour's is
+	// never fetched).
 	float u0 = 0, u1 = 0, v0 = 0, v1 = 0;
 	if (textured) {
 		int kx, ky;
 		if (!atlasPlace(q, &kx, &ky)) {
 			return;
 		}
-		// (Just short of its far edges, so a texel of its neighbour's is never fetched.)
-		const float ax = (float) kx, ay = (float) ky, fw = (float) tw - 0.01f, fh = (float) th - 0.01f;
-		u0 = ax + (q->flipH ? fw : 0);
-		u1 = ax + (q->flipH ? 0 : fw);
-		v0 = ay + (q->flipV ? fh : 0);
-		v1 = ay + (q->flipV ? 0 : fh);
+		const float ax = (float) kx, ay = (float) ky, fw = (float) tw - (rimmed ? 0.5f : 0.01f), fh = (float) th - (rimmed ? 0.5f : 0.01f);
+		u0 = ax + (q->flipH ? fw : rim);
+		u1 = ax + (q->flipH ? rim : fw);
+		v0 = ay + (q->flipV ? fh : rim);
+		v1 = ay + (q->flipV ? rim : fh);
 	}
 
 	if (backdrop) {
@@ -617,14 +725,11 @@ void vdp1GlDraw(int which, const struct Vdp1GlQuad* q)
 		by0 = by0 < 0 ? 0 : by0;
 		bx1 = bx1 > FB_W * s ? FB_W * s : bx1;
 		by1 = by1 > FB_H * s ? FB_H * s : by1;
-		passOff();
 		if (bx1 > bx0 && by1 > by0) {
-			gfxCopyTexture(D, G.back, bx0, by0, G.fb[which], bx0, by0, bx1 - bx0, by1 - by0);
+			backCopy(which, bx0, by0, bx1, by1);
 		}
 	}
 
-	// A grid over the quad, its corners' positions, texture and shading spread evenly as the VDP1's
-	// lines from edge to edge spread them (two triangles would bend a distorted sprite's texture).
 	float gr[4][3] = { { 16, 16, 16 }, { 16, 16, 16 }, { 16, 16, 16 }, { 16, 16, 16 } };
 	if (flags & F_GOURAUD) {
 		for (int i = 0; i < 4; i++) {
@@ -634,35 +739,155 @@ void vdp1GlDraw(int which, const struct Vdp1GlQuad* q)
 			gr[i][2] = (g >> 10) & 31;
 		}
 	}
-	for (int j = 0; j < grid; j++) {
-		for (int i = 0; i < grid; i++) {
-			static const int corner[6][2] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 0 }, { 1, 1 }, { 0, 1 } };
-			for (int k = 0; k < 6; k++) {
-				const float a = (float) (i + corner[k][0]) / grid, b = (float) (j + corner[k][1]) / grid;
-				// A (0,0), B (1,0), C (1,1), D (0,1).
-				const float wa = (1 - a) * (1 - b), wb = a * (1 - b), wc = a * b, wd = (1 - a) * b;
-				float* v = G.verts + (size_t) G.nverts++ * VERTEX_FLOATS;
-				v[0] = wa * px[0] + wb * px[1] + wc * px[2] + wd * px[3];
-				v[1] = wa * py[0] + wb * py[1] + wc * py[2] + wd * py[3];
-				v[2] = u0 + (u1 - u0) * a;
-				v[3] = v0 + (v1 - v0) * b;
-				for (int c = 0; c < 3; c++) {
-					v[4 + c] = wa * gr[0][c] + wb * gr[1][c] + wc * gr[2][c] + wd * gr[3][c];
-				}
-				v[7] = (float) flags;
-				v[8] = (float) q->color;
-				v[9] = (float) (sx1 - 1);
-				v[10] = (float) (sy1 - 1);
-				v[11] = (float) q->userClip[0];
-				v[12] = (float) q->userClip[1];
-				v[13] = (float) q->userClip[2];
-				v[14] = (float) q->userClip[3];
+	const float tail[8] = { (float) flags, (float) q->color, (float) (sx1 - 1), (float) (sy1 - 1),
+		                    (float) q->userClip[0], (float) q->userClip[1], (float) q->userClip[2], (float) q->userClip[3] };
+	const float pu[4] = { u0, u1, u1, u0 }, pv[4] = { v0, v0, v1, v1 };
+	if (rimmed) {
+		// The rim first, so the quad's own texels win where they meet: a pixel's square at each corner, and
+		// each edge widened to the corners of the pixels it passes through that lie farthest across it.
+		for (int i = 0; i < 4; i++) {
+			const float cx[4] = { px[i] - 0.5f, px[i] + 0.5f, px[i] + 0.5f, px[i] - 0.5f };
+			const float cy[4] = { py[i] - 0.5f, py[i] - 0.5f, py[i] + 0.5f, py[i] + 0.5f };
+			const float cu[4] = { pu[i], pu[i], pu[i], pu[i] }, cv[4] = { pv[i], pv[i], pv[i], pv[i] };
+			const float cg[4][3] = { { gr[i][0], gr[i][1], gr[i][2] }, { gr[i][0], gr[i][1], gr[i][2] },
+				                     { gr[i][0], gr[i][1], gr[i][2] }, { gr[i][0], gr[i][1], gr[i][2] } };
+			emitQuad(cx, cy, cu, cv, cg, 1, tail);
+		}
+		for (int i = 0; i < 4; i++) {
+			const int j = (i + 1) & 3;
+			const float ex = px[j] - px[i], ey = py[j] - py[i];
+			if (ex == 0 && ey == 0) {
+				continue;
 			}
+			const float ox = ey > 0 ? 0.5f : ey < 0 ? -0.5f : 0, oy = ex > 0 ? -0.5f : ex < 0 ? 0.5f : 0;
+			const float cx[4] = { px[i] - ox, px[j] - ox, px[j] + ox, px[i] + ox };
+			const float cy[4] = { py[i] - oy, py[j] - oy, py[j] + oy, py[i] + oy };
+			const float cu[4] = { pu[i], pu[j], pu[j], pu[i] }, cv[4] = { pv[i], pv[j], pv[j], pv[i] };
+			const float cg[4][3] = { { gr[i][0], gr[i][1], gr[i][2] }, { gr[j][0], gr[j][1], gr[j][2] },
+				                     { gr[j][0], gr[j][1], gr[j][2] }, { gr[i][0], gr[i][1], gr[i][2] } };
+			emitQuad(cx, cy, cu, cv, cg, 1, tail);
 		}
 	}
+	emitQuad(px, py, pu, pv, (const float(*)[3]) gr, grid, tail);
 	if (backdrop) {
 		flush();
 	}
+}
+
+// ---- Drawn by the CPU: vdp1.frag's work, a triangle at a time
+
+static int gouraudCpu(int pix, const float g[3])
+{
+	int out = pix & 0x8000;
+	for (int c = 0; c < 3; c++) {
+		int v = ((pix >> (c * 5)) & 31) + (int) floorf(g[c] + 0.5f) - 16;
+		out |= (v < 0 ? 0 : v > 31 ? 31 : v) << (c * 5);
+	}
+	return out;
+}
+
+// The triangle's pixels whose centres it takes in (its edges' too: a pixel two of a quad's triangles share
+// is drawn the same by both).
+static void cpuTriangle(uint16_t* fb, const float* a, const float* b, const float* c)
+{
+	const int s = G.scale, W = FB_W * s;
+	const float ax = a[0] * s, ay = a[1] * s, bx = b[0] * s, by = b[1] * s, cx = c[0] * s, cy = c[1] * s;
+	const float area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+	if (fabsf(area) < 1e-6f) {
+		return;
+	}
+	// Each corner's weight at (x, y): ex * x + ey * y + e0, over the area.
+	const float ex[3] = { (by - cy) / area, (cy - ay) / area, (ay - by) / area };
+	const float ey[3] = { (cx - bx) / area, (ax - cx) / area, (bx - ax) / area };
+	const float e0[3] = { (bx * cy - cx * by) / area, (cx * ay - ax * cy) / area, (ax * by - bx * ay) / area };
+	const int flags = (int) a[7], color = (int) a[8], clipX = (int) a[9], clipY = (int) a[10];
+	const int ux0 = (int) a[11], uy0 = (int) a[12], ux1 = (int) a[13], uy1 = (int) a[14];
+	float top = fminf(ay, fminf(by, cy)), bottom = fmaxf(ay, fmaxf(by, cy));
+	float left = fminf(ax, fminf(bx, cx)), right = fmaxf(ax, fmaxf(bx, cx));
+	int y0 = (int) ceilf(top - 0.5f), y1 = (int) floorf(bottom - 0.5f);
+	const int xs0 = (int) ceilf(left - 0.5f), xs1 = (int) floorf(right - 0.5f);
+	y0 = y0 < 0 ? 0 : y0;
+	y1 = y1 > (clipY + 1) * s - 1 ? (clipY + 1) * s - 1 : y1;
+	const float eps = -1e-5f;
+	for (int y = y0; y <= y1; y++) {
+		const float yc = y + 0.5f;
+		// Where along the row all three weights are 0 or more.
+		float lo = (float) xs0, hi = (float) xs1;
+		bool none = false;
+		for (int i = 0; i < 3; i++) {
+			const float rest = ey[i] * yc + e0[i];
+			if (ex[i] > 0) {
+				lo = fmaxf(lo, ceilf((eps - rest) / ex[i] - 0.5f));
+			} else if (ex[i] < 0) {
+				hi = fminf(hi, floorf((eps - rest) / ex[i] - 0.5f));
+			} else if (rest < eps) {
+				none = true;
+			}
+		}
+		int x0 = none ? 1 : (int) lo, x1 = none ? 0 : (int) hi;
+		x0 = x0 < 0 ? 0 : x0;
+		x1 = x1 > (clipX + 1) * s - 1 ? (clipX + 1) * s - 1 : x1;
+		const int ny = y / s;
+		uint16_t* row = fb + (size_t) y * W;
+		const uint16_t* back = G.cpuBack + (size_t) y * W;
+		for (int x = x0; x <= x1; x++) {
+			const float xc = x + 0.5f;
+			const int nx = x / s;
+			const bool inside = nx >= ux0 && nx <= ux1 && ny >= uy0 && ny <= uy1;
+			if (((flags & F_CLIP_IN) && !inside) || ((flags & F_CLIP_OUT) && inside) || ((flags & F_MESH) && ((nx ^ ny) & 1))) {
+				continue;
+			}
+			const float w0 = ex[0] * xc + ey[0] * yc + e0[0], w1 = ex[1] * xc + ey[1] * yc + e0[1], w2 = 1 - w0 - w1;
+			int pix = color;
+			if (flags & F_TEXTURED) {
+				const int u = (int) floorf(w0 * a[2] + w1 * b[2] + w2 * c[2]), v = (int) floorf(w0 * a[3] + w1 * b[3] + w2 * c[3]);
+				const uint32_t t = G.atlas[(size_t) (v < 0 ? 0 : v >= ATLAS_H ? ATLAS_H - 1 : v) * ATLAS_W + (u < 0 ? 0 : u >= ATLAS_W ? ATLAS_W - 1 : u)];
+				if (t & 0x10000) {
+					continue;
+				}
+				pix = (int) (t & 0xFFFF);
+			}
+			float g[3] = { 16, 16, 16 };
+			const bool gour = flags & F_GOURAUD, halfFg = flags & F_HALF_FG;
+			if (gour) {
+				for (int k = 0; k < 3; k++) {
+					g[k] = w0 * a[4 + k] + w1 * b[4 + k] + w2 * c[4 + k];
+				}
+			}
+			if (flags & (F_HALF_BG | F_MSB_ON)) {
+				const int bg = back[x];
+				if (flags & F_MSB_ON) {
+					pix = bg | 0x8000;
+				} else if (bg & 0x8000) {
+					if (halfFg) {
+						pix = gour ? gouraudCpu(pix, g) : pix;
+						pix = ((pix + bg) - ((pix ^ bg) & 0x8421)) >> 1;
+					} else {
+						pix = gour ? 0 : (((bg & 0x7BDE) >> 1) | (bg & 0x8000));
+					}
+				} else if (halfFg) {
+					pix = gour ? gouraudCpu(pix, g) : pix;
+				} else {
+					pix = gour ? 0 : bg;
+				}
+			} else {
+				pix = gour ? gouraudCpu(pix, g) : pix;
+				if (halfFg) {
+					pix = ((pix & 0x7BDE) >> 1) | (pix & 0x8000);
+				}
+			}
+			row[x] = (uint16_t) pix;
+		}
+	}
+}
+
+static void cpuDraw(void)
+{
+	for (int i = 0; i + 2 < G.nverts; i += 3) {
+		const float* v = G.verts + (size_t) i * VERTEX_FLOATS;
+		cpuTriangle(G.cpuFb[G.batchWhich], v, v + VERTEX_FLOATS, v + 2 * VERTEX_FLOATS);
+	}
+	G.nverts = 0;
 }
 
 // ---- At 1x: the commands' own lines

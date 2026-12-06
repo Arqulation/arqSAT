@@ -61,7 +61,11 @@ static void gpuCompare(const char* prefix)
 	}
 	const int W = 512 * scale;
 	uint8_t* hi = malloc((size_t) W * 256 * scale * 3);
-	long same = 0, drawn = 0, drawnSame = 0;
+	long same = 0, drawn = 0, drawnSame = 0, holes = 0;
+	static uint16_t* all;
+	if (!all) {
+		all = malloc((size_t) W * 256 * scale * sizeof *all);
+	}
 	for (int y = 0; y < 256; y++) {
 		static uint16_t* g;
 		if (!g) {
@@ -76,6 +80,7 @@ static void gpuCompare(const char* prefix)
 			gl0[x] = g[(size_t) (scale / 2) * W + x * scale + scale / 2];
 		}
 		VDP1_GetLine(y, sw[y], 512, 0, 0, 0, 0);
+		memcpy(all + (size_t) y * scale * W, g, (size_t) scale * W * sizeof *all);
 		for (int x = 0; x < 512; x++) {
 			same += sw[y][x] == gl0[x];
 			if (sw[y][x] || gl0[x]) {
@@ -105,8 +110,26 @@ static void gpuCompare(const char* prefix)
 		}
 		fclose(f);
 	}
+	// Holes: the GPU's pixels left empty inside what the software drew (the pixel and its eight neighbours
+	// drawn), where something behind shows through.
+	for (int y = 1; y < 255; y++) {
+		for (int x = 1; x < 511; x++) {
+			bool inside = true;
+			for (int j = -1; j <= 1; j++) {
+				for (int i = -1; i <= 1; i++) {
+					inside &= sw[y + j][x + i] != 0;
+				}
+			}
+			for (int r = 0; inside && r < scale; r++) {
+				for (int c = 0; c < scale; c++) {
+					holes += !all[((size_t) y * scale + r) * W + x * scale + c];
+				}
+			}
+		}
+	}
 	free(hi);
 	printf("GPU at %dx: %.2f%% of the frame buffer matches the software's, %.2f%% of its %ld drawn pixels\n", scale, 100.0 * same / (512 * 256), drawn ? 100.0 * drawnSame / drawn : 100.0, drawn);
+	printf("GPU at %dx: %ld of its pixels empty inside what the software drew\n", scale, holes);
 }
 
 // SATRUN_PROF=file: the program counter every 100 us of the emulation thread's CPU time, for a profile without perf.
@@ -452,6 +475,15 @@ int main(int argc, char** argv)
 			alarm(atoi(getenv("SATRUN_WATCHDOG")));
 		}
 	}
+	// SATRUN_SOFT=scale: the VDP1 drawn a second time by the CPU at that scale, as the software renderer's
+	// Resolution draws it.
+	if (getenv("SATRUN_SOFT") && vdp1GlInitCpu(atoi(getenv("SATRUN_SOFT")))) {
+		VDP1_GpuSync();
+		f.scale = vdp1GlScale();
+		f.pitch = 704 * f.scale;
+		f.pixels = pixels = calloc((size_t) f.pitch * 576 * f.scale, sizeof(uint32_t));
+		f.lineWidths = lineWidths = calloc((size_t) 576 * f.scale, sizeof(int32_t));
+	}
 	if (getenv("SATRUN_GPU")) {
 		char error[256] = "";
 		// (SATRUN_VALIDATION=1: Khronos' validation layer on Vulkan, the driver's debug output on GL;
@@ -496,6 +528,27 @@ int main(int argc, char** argv)
 	extern int satTraceBus;
 	const int traceAt = getenv("SATRUN_TRACE") ? atoi(getenv("SATRUN_TRACE")) : -1;
 	const int stateAt = getenv("SATRUN_STATE") ? atoi(getenv("SATRUN_STATE")) : 0;
+	// SATRUN_LOAD=path: a state (the core's, as retro_serialize writes it) loaded before the first frame.
+	if (getenv("SATRUN_LOAD")) {
+		FILE* in = fopen(getenv("SATRUN_LOAD"), "rb");
+		struct StateMem loaded = { NULL, 0, 0, false };
+		if (in) {
+			fseek(in, 0, SEEK_END);
+			loaded.len = (size_t) ftell(in);
+			fseek(in, 0, SEEK_SET);
+			loaded.data = malloc(loaded.len);
+			loaded.len = fread(loaded.data, 1, loaded.len, in);
+			fclose(in);
+		}
+		if (!loaded.data || !satStateAction(&loaded, true)) {
+			printf("can't load %s\n", getenv("SATRUN_LOAD"));
+			return 1;
+		}
+		free(loaded.data);
+		if (vdp1GlOn()) {
+			VDP1_GpuSync();
+		}
+	}
 	struct StateMem state = { NULL, 0, 0, false };
 	uint64_t* hashes = calloc(frames + 1, sizeof(uint64_t));
 	uint64_t soundHash = 1469598103934665603ULL;

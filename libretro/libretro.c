@@ -48,8 +48,10 @@ static int32_t* lineWidths;
 static uint32_t* out;
 static int16_t sound[2 * 4096];
 static int lastW, lastH;
-// The OpenGL renderer's resolution (1 with the software renderer).
+// The picture's resolution: the GPU renderer's, or the software renderer's (cpuScaled: its sprites and
+// polygons drawn again by the CPU at that size).
 static int glScale = 1;
+static bool cpuScaled;
 
 static void logNone(enum retro_log_level level, const char* fmt, ...)
 {
@@ -164,8 +166,12 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"Software draws everything on the CPU. OpenGL and Vulkan draw the sprites and polygons on the GPU too, at the "
 		"Resolution below; backgrounds keep their own. Applies when a game next starts.",
 		NULL, "video", CHOICES({ "Software", NULL }, { "OpenGL", NULL }, { "Vulkan", NULL }), "Software" },
-	{ "arq_sat_resolution", "Resolution", NULL, "How many times the console's the OpenGL renderer's picture is. Applies when a game next starts.",
+	{ "arq_sat_resolution", "Resolution", NULL, "How many times the console's resolution the OpenGL and Vulkan renderers draw the sprites and polygons at. Applies when a game next starts.",
 		NULL, "video", CHOICES({ "1x", NULL }, { "2x", NULL }, { "3x", NULL }, { "4x", NULL }), "2x" },
+	{ "arq_sat_soft_resolution", "Software Resolution", NULL,
+		"How many times the console's resolution the software renderer draws the sprites and polygons at. Above 1x "
+		"costs much more CPU. Applies when a game next starts.",
+		NULL, "video", CHOICES({ "1x", NULL }, { "2x", NULL }, { "3x", NULL }, { "4x", NULL }), "1x" },
 	{ "arq_sat_h_overscan", "Horizontal Overscan", NULL, "Show keeps the picture's side borders; Crop cuts them.",
 		NULL, "video", CHOICES({ "Show", NULL }, { "Crop", NULL }), "Show" },
 	{ "arq_sat_h_blend", "Horizontal Blend", NULL, "Softens dithering by blending neighbouring pixels.",
@@ -618,6 +624,12 @@ bool retro_load_game(const struct retro_game_info* info)
 		if (!got && !(optionOn("arq_sat_renderer", "OpenGL") && askContext())) {
 			glScale = 1;
 		}
+	} else {
+		const char* r = option("arq_sat_soft_resolution");
+		glScale = r ? atoi(r) : 1;
+		glScale = glScale < 1 ? 1 : glScale > 4 ? 4 : glScale;
+		cpuScaled = glScale > 1 && vdp1GlInitCpu(glScale);
+		glScale = cpuScaled ? glScale : 1;
 	}
 	// The VDP2's mixing: on the GPU from 3x up, where mixing that many pixels on the CPU costs more than
 	// the GPU's pass does (ARQ_SAT_GPUMIX=1 or 0 says which, for testing).
@@ -634,6 +646,9 @@ bool retro_load_game(const struct retro_game_info* info)
 	out = calloc((size_t) 704 * 576 * glScale * glScale, sizeof(uint32_t));
 	lineWidths = calloc((size_t) 576 * glScale, sizeof(int32_t));
 	lastW = lastH = 0;
+	if (cpuScaled) {
+		VDP1_GpuSync();
+	}
 	loaded = true;
 	return true;
 }
@@ -653,6 +668,10 @@ void retro_unload_game(void)
 	SOUND_Close();
 	VDP1_Close();
 	VDP2REND_Close();
+	if (cpuScaled) {
+		vdp1GlShutdown();
+		cpuScaled = false;
+	}
 	discClose(disc);
 	disc = NULL;
 	archiveClose(archive);
