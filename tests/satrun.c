@@ -599,6 +599,7 @@ int main(int argc, char** argv)
 	}
 	// SATRUN_MESH=1: meshes drawn half-transparent.
 	VDP1_SetMeshBlend(getenv("SATRUN_MESH") && atoi(getenv("SATRUN_MESH")));
+	VDP1_SetWireframe(getenv("SATRUN_WIRE") && atoi(getenv("SATRUN_WIRE")));
 	const int timeFrom = getenv("SATRUN_FROM") ? atoi(getenv("SATRUN_FROM")) : 0;
 	if (getenv("SATRUN_PROF")) {
 		struct sigaction sa;

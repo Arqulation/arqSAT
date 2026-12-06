@@ -138,6 +138,7 @@ static bool FBDrawWhich;
 // With MeshBlend: the command drawing (counted), and at each pixel of the frame buffer the last command
 // that blended a mesh there and the pixel as it was before that command.
 static bool MeshBlend;
+static bool Wireframe;
 static uint32_t MeshCommand;
 static uint32_t MeshStamp[256 * 512];
 static uint16_t MeshUnder[256 * 512];
@@ -469,6 +470,11 @@ void VDP1_SetMeshBlend(bool on)
 {
 	MeshBlend = on;
 	vdp1GlSetMeshBlend(on);
+}
+
+void VDP1_SetWireframe(bool on)
+{
+	Wireframe = on;
 }
 
 // Not sure of this overhead's exact nature, probably frame buffer and VRAM refresh and something
@@ -2028,6 +2034,63 @@ enum { CommandPhaseBias = __COUNTER__ + 1 };
 		} \
 	}
 
+// Wireframe view: polygons and distorted sprites, and sprites smaller than most of the screen, become their
+// outlines, a sprite's in the color at its middle.
+static void WireOutline(uint16_t* cmd)
+{
+	const unsigned type = cmd[0] & 0xF;
+	if (type > 4) {
+		return;
+	}
+	if (type < 2) {
+		struct line_vertex p[4];
+		PrimCorners(type, cmd, 0, 0, p);
+		if ((uint32_t) abs(p[1].x - p[0].x) * 3 > (uint32_t) (SysClipX + 1) * 2 ||
+		    (uint32_t) abs(p[3].y - p[0].y) * 2 > (uint32_t) (SysClipY + 1)) {
+			return;
+		}
+		for (unsigned i = 0; i < 4; i++) {
+			cmd[0x6 + i * 2] = p[i].x;
+			cmd[0x7 + i * 2] = p[i].y;
+		}
+	}
+	if (type != 4) {
+		const unsigned cm = (cmd[0x2] >> 3) & 0x7;
+		const uint32_t w = ((cmd[0x5] >> 8) & 0x3F) << 3, h = cmd[0x5] & 0xFF;
+		const uint32_t stride = w >> spr_w_shift_tab[cm];
+		const uint32_t base = (cmd[0x4] << 2) & (cm == 5 ? ~7u : ~0u);
+		const uint32_t x = w / 2, y = h / 2;
+		const uint16_t color = cmd[0x3];
+		const uint16_t word = VRAM[(base + y * stride + (x >> spr_w_shift_tab[cm])) & 0x3FFFF];
+		const unsigned nib = (word >> ((3 - (x & 3)) << 2)) & 0xF, byte = (x & 1) ? word & 0xFF : word >> 8;
+		uint16_t c;
+		switch (cm) {
+		case 0:
+			c = nib ? (color & ~0xF) | nib : 0;
+			break;
+		case 1:
+			c = nib ? VRAM[(((color & ~0x3) << 2) | nib) & 0x3FFFF] : 0;
+			break;
+		case 2:
+			c = (byte & 0x3F) ? (color & ~0x3F) | (byte & 0x3F) : 0;
+			break;
+		case 3:
+			c = (byte & 0x7F) ? (color & ~0x7F) | (byte & 0x7F) : 0;
+			break;
+		case 4:
+			c = byte ? (color & ~0xFF) | byte : 0;
+			break;
+		default:
+			c = word;
+			break;
+		}
+		cmd[0x3] = c ? c : 0xFFFF;
+	}
+	// (Otherwise a sprite mode's end code or transparent color can stop the lines being drawn.)
+	cmd[0x2] |= 0xC0;
+	cmd[0] = (cmd[0] & ~0xF) | 5;
+}
+
 static INLINE void DoDrawing(void)
 {
 	if (UNLIKELY(ss_horrible_hacks & HORRIBLEHACK_VDP1INSTANT)) {
@@ -2041,6 +2104,9 @@ static INLINE void DoDrawing(void)
 			// Fetch the command
 			memcpy(CommandData, &VRAM[CurCommandAddr], sizeof(CommandData));
 			VDP1_EAT_CLOCKS(16);
+			if (UNLIKELY(Wireframe) && !(CommandData[0] & 0xC000)) {
+				WireOutline(CommandData);
+			}
 
 			if (LIKELY(!(CommandData[0] & 0xC000))) {
 				if (UNLIKELY((CommandData[0] & 0xF) >= 0xC)) {

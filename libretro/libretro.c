@@ -225,6 +225,10 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"On draws meshed sprites and polygons (often shadows and see-through parts) half-transparent instead of as a "
 		"checkerboard where they're over other sprites or polygons. Over backgrounds they stay a checkerboard.",
 		NULL, "video", CHOICES({ "Off", NULL }, { "On", NULL }), "Off" },
+	{ "arq_sat_wireframe", "Wireframe", NULL,
+		"On draws polygons, distorted sprites and sprites smaller than most of the screen as outlines. The VDP1 takes "
+		"less time to draw outlines, so some games run slightly differently.",
+		NULL, "video", CHOICES({ "Off", NULL }, { "On", NULL }), "Off" },
 	{ "arq_sat_rotate", "Screen Rotation", NULL, "Turns the picture, for games that can be played on a screen stood on its side.",
 		NULL, "video", { { "0", "Off" }, { "90", "90°" }, { "180", "180°" }, { "270", "270°" }, { NULL, NULL } }, "0" },
 	{ "arq_sat_video_delay", "Video Delay", NULL,
@@ -411,6 +415,7 @@ static void applyVideoOptions(void)
 	VDP2REND_SetFrameDelay(optionOn("arq_sat_video_delay", "1 Frame"));
 	VDP2REND_SetRotationScale(optionNumber("arq_sat_rbg_resolution", 2));
 	VDP1_SetMeshBlend(optionOn("arq_sat_mesh", "On"));
+	VDP1_SetWireframe(optionOn("arq_sat_wireframe", "On"));
 	deinterlace = optionOn("arq_sat_deinterlace", "Bob") ? 1 : optionOn("arq_sat_deinterlace", "Blend") ? 2 : 0;
 	const unsigned turned = (unsigned) optionNumber("arq_sat_rotate", 0) / 90 & 3;
 	if (turned != rotation) {
