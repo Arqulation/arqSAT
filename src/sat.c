@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <strings.h>
 
+#include "cheat.h"
 #include "parts.h"
 #include "sh2.h"
 #include "sh2jit.h"
@@ -526,6 +527,7 @@ int32_t satEmulateFrame(struct SatFrame* frame)
 	SMPC_UpdateInput(0);
 	VDP2_StartFrame(frame, cur_clock_div == 61);
 	SOUND_StartFrame();
+	cheatApply();
 
 	int32_t end_ts = RunLoop();
 	sh2ParkSync();

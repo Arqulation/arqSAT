@@ -10,6 +10,7 @@
 #include <time.h>
 
 #include "archive.h"
+#include "cheat.h"
 #include "disc.h"
 #include "game.h"
 #include "libretro.h"
@@ -30,6 +31,10 @@ static retro_log_printf_t log_cb;
 
 static bool loaded;
 static bool pal;
+// 4/3 when the game's widescreen codes are on (the picture shown at 16:9), else 1.
+static float wide = 1;
+static bool wideOn;
+static void cheatsApplied(void);
 static char gamePath[4096];
 // The disc's image: the game's path, or the image in its archive (Arqulators' archive.h), as the
 // Archives option says
@@ -80,7 +85,7 @@ void retro_get_system_av_info(struct retro_system_av_info* info)
 	info->geometry.max_width = 704 * glScale;
 	info->geometry.max_height = 576 * glScale;
 	// As Beetle Saturn shows it: 352 dots over 6/7 of a 4:3 screen's width.
-	info->geometry.aspect_ratio = 352.0f / (pal ? 256.0f : 240.0f) * 6.0f / 7.0f;
+	info->geometry.aspect_ratio = 352.0f / (pal ? 256.0f : 240.0f) * 6.0f / 7.0f * wide;
 	// Mednafen's frame rates (Beetle Saturn's notes explain the NTSC one).
 	info->timing.fps = pal ? 49.92012779552716 : 59.82650314089141;
 	info->timing.sample_rate = 44100;
@@ -172,6 +177,10 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"How many times the console's resolution the software renderer draws the sprites and polygons at. Above 1x "
 		"costs much more CPU. Applies when a game next starts.",
 		NULL, "video", CHOICES({ "1x", NULL }, { "2x", NULL }, { "3x", NULL }, { "4x", NULL }), "1x" },
+	{ "arq_sat_widescreen", "Widescreen", NULL,
+		"On widens the view in the games arqSAT has widescreen codes for: their 3D is drawn narrower and the "
+		"picture shown at 16:9, so 2D parts look stretched. Other games stay 4:3. Applies when a game next starts.",
+		NULL, "video", CHOICES({ "Off", NULL }, { "On", NULL }), "Off" },
 	{ "arq_sat_h_overscan", "Horizontal Overscan", NULL, "Show keeps the picture's side borders; Crop cuts them.",
 		NULL, "video", CHOICES({ "Show", NULL }, { "Crop", NULL }), "Show" },
 	{ "arq_sat_h_blend", "Horizontal Blend", NULL, "Softens dithering by blending neighbouring pixels.",
@@ -650,6 +659,8 @@ bool retro_load_game(const struct retro_game_info* info)
 		VDP1_GpuSync();
 	}
 	loaded = true;
+	wideOn = optionOn("arq_sat_widescreen", "On");
+	cheatsApplied();
 	return true;
 }
 
@@ -672,6 +683,8 @@ void retro_unload_game(void)
 		vdp1GlShutdown();
 		cpuScaled = false;
 	}
+	wideOn = false;
+	cheatsApplied();
 	discClose(disc);
 	disc = NULL;
 	archiveClose(archive);
@@ -767,7 +780,7 @@ void retro_run(void)
 	int w, h;
 	picture(&f, &w, &h, onCpu);
 	if (w != lastW || h != lastH) {
-		struct retro_game_geometry g = { w, h, 704 * glScale, 576 * glScale, 352.0f / (pal ? 256.0f : 240.0f) * 6.0f / 7.0f * (pal ? 288.0f : 240.0f) / ((f.interlaced ? h / 2 : h) / scale) };
+		struct retro_game_geometry g = { w, h, 704 * glScale, 576 * glScale, 352.0f / (pal ? 256.0f : 240.0f) * 6.0f / 7.0f * wide * (pal ? 288.0f : 240.0f) / ((f.interlaced ? h / 2 : h) / scale) };
 		environ_cb(RETRO_ENVIRONMENT_SET_GEOMETRY, &g);
 		lastW = w;
 		lastH = h;
@@ -832,8 +845,39 @@ bool retro_unserialize(const void* data, size_t size)
 	return true;
 }
 
-void retro_cheat_reset(void) {}
-void retro_cheat_set(unsigned index, bool enabled, const char* code) { (void) index, (void) enabled, (void) code; }
+// The frontend's cheats (Action Replay codes), by its index, with the widescreen codes.
+enum { USER_CHEATS = 256 };
+static char* userCheats[USER_CHEATS];
+
+static void cheatsApplied(void)
+{
+	cheatClear();
+	wide = wideOn && cheatWidescreen(game.sgid) ? 4.0f / 3.0f : 1;
+	for (unsigned i = 0; i < USER_CHEATS; i++) {
+		if (userCheats[i] && !cheatAdd(userCheats[i]) && log_cb) {
+			log_cb(RETRO_LOG_WARN, "arqSAT: cheat %u isn't Action Replay codes (XXXXXXXX YYYY)\n", i);
+		}
+	}
+}
+
+void retro_cheat_reset(void)
+{
+	for (unsigned i = 0; i < USER_CHEATS; i++) {
+		free(userCheats[i]);
+		userCheats[i] = NULL;
+	}
+	cheatsApplied();
+}
+
+void retro_cheat_set(unsigned index, bool enabled, const char* code)
+{
+	if (index >= USER_CHEATS) {
+		return;
+	}
+	free(userCheats[index]);
+	userCheats[index] = enabled && code ? strdup(code) : NULL;
+	cheatsApplied();
+}
 
 // The console's own backup memory as the frontend's save file; work RAM for achievements.
 void* retro_get_memory_data(unsigned id)

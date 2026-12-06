@@ -1556,6 +1556,13 @@ static INLINE void Cache_AssocPurge(struct Sh2* c, const uint32_t A)
 	cent->Tag[3] |= (ATM == cent->Tag[3]);
 }
 
+void sh2Purge(uint32_t A)
+{
+	for (unsigned c = 0; c < 2; c++) {
+		Cache_AssocPurge(&CPU[c], A);
+	}
+}
+
 static INLINE int Cache_FindWay(struct Sh2CacheEntry* const cent, const uint32_t ATM)
 {
 	int way_match = -1;

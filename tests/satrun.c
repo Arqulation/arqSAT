@@ -29,6 +29,7 @@
 #include "vdp2_render.h"
 #include "gfx-host.h"
 #include "vdp1_gl.h"
+#include "cheat.h"
 
 // SATRUN_GPU=scale: the VDP1 drawn on the GPU too, on a gfx device of its own with no window (GL on EGL, or
 // with SATRUN_VK=1 Vulkan).
@@ -408,6 +409,11 @@ int main(int argc, char** argv)
 	}
 	struct SatGame game;
 	satIdentify(disc, &game);
+	// SATRUN_ID=1: the disc's product code, area and title, and nothing run.
+	if (getenv("SATRUN_ID")) {
+		printf("%s|%s|%s\n", game.sgid, game.sgarea, game.sgname);
+		return 0;
+	}
 	// The disc's area, else the BIOS's: Japanese BIOSes (sega_10x) Japan, others North America.
 	unsigned area = game.saturn ? game.area : strstr(argv[1], "sega_10") ? SMPC_AREA_JP : SMPC_AREA_NA;
 	if (getenv("SATRUN_AREA")) {
@@ -474,6 +480,25 @@ int main(int argc, char** argv)
 			sigaction(SIGALRM, &cr, NULL);
 			alarm(atoi(getenv("SATRUN_WATCHDOG")));
 		}
+	}
+	// SATRUN_WIDE=1: the game's widescreen codes.
+	if (getenv("SATRUN_WIDE") && !cheatWidescreen(game.sgid)) {
+		printf("no widescreen codes for %s\n", game.sgid);
+	}
+	// SATRUN_CHEAT=codes: Action Replay codes, applied as each frame starts. SATRUN_GUARD=code,value,was;...:
+	// codes written only where the RAM holds was.
+	if (getenv("SATRUN_CHEAT") && !cheatAdd(getenv("SATRUN_CHEAT"))) {
+		printf("can't read the codes\n");
+		return 1;
+	}
+	cheatGroupStart();
+	for (const char* p = getenv("SATRUN_GUARD"); p && *p;) {
+		char* end;
+		const uint32_t code = strtoul(p, &end, 16);
+		const uint16_t value = strtoul(end + 1, &end, 16);
+		const uint16_t was = strtoul(end + 1, &end, 16);
+		cheatAddGuarded(code, value, was);
+		p = *end ? end + 1 : end;
 	}
 	// SATRUN_SOFT=scale: the VDP1 drawn a second time by the CPU at that scale, as the software renderer's
 	// Resolution draws it.
@@ -611,12 +636,38 @@ int main(int argc, char** argv)
 			snprintf(path, sizeof(path), "%s-%05d.ppm", shots, i);
 			savePicture(&f, path);
 		}
+		// SATRUN_PEEK=address,address...: the word at each, at the SATRUN_AT frames.
+		if (getenv("SATRUN_PEEK") && atFrame(at, i)) {
+			printf("frame %5d peek", i);
+			for (const char* p = getenv("SATRUN_PEEK"); *p;) {
+				char* end;
+				const uint32_t A = strtoul(p, &end, 16);
+				uint16_t* const base = (A & 0x0F000000) == 0x06000000 ? WorkRAMH : WorkRAML;
+				printf(" %08x=%04x", A, ne16_rbo_be16(base, A & 0xFFFFE));
+				p = *end ? end + 1 : end;
+			}
+			printf("\n");
+		}
 		if (every && i % every == 0) {
 			printf("frame %5d pc %08x slave %08x picture %016llx (%dx%d) sound %016llx\n", i, CPU[0].PC, CPU[1].PC, (unsigned long long) hashPicture(&f), f.lineWidths[f.y], f.h, (unsigned long long) soundHash);
 			fflush(stdout);
 		}
 	}
 	clock_gettime(CLOCK_MONOTONIC, &t1);
+	// SATRUN_RAM=path: the work RAM at the end, low then high, in the Saturn's byte order.
+	if (getenv("SATRUN_RAM")) {
+		FILE* out = fopen(getenv("SATRUN_RAM"), "wb");
+		for (int r = 0; out && r < 2; r++) {
+			const uint16_t* ram = r ? WorkRAMH : WorkRAML;
+			for (size_t k = 0; k < 0x80000; k++) {
+				const uint8_t b[2] = { (uint8_t) (ram[k] >> 8), (uint8_t) ram[k] };
+				fwrite(b, 1, 2, out);
+			}
+		}
+		if (out) {
+			fclose(out);
+		}
+	}
 	if (wav) {
 		const uint32_t sizes[2] = { wavBytes + 36, wavBytes };
 		fseek(wav, 4, SEEK_SET);

@@ -28,6 +28,7 @@ add_subdirectory(arqulators)
 add_library(arq_sat STATIC
 	src/cart.c
 	src/cdb.c
+	src/cheat.c
 	src/game.c
 	src/m68k.c
 	src/sat.c
