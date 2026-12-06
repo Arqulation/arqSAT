@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  *
  * The SMPC: power and reset, the clock change, the RTC, INTBACK and the controller ports. A C port of
- * Mednafen 1.32.1's ss/smpc.cpp and input/gamepad.cpp:
+ * Mednafen 1.32.1's ss/smpc.cpp (the controllers themselves are in periph.c):
  *
  *   Mednafen Sega Saturn Emulation Module
  *   Copyright (C) 2015-2021 Mednafen Team
@@ -12,11 +12,11 @@
  *   GNU General Public License as published by the Free Software Foundation; either version 2 of the
  *   License, or (at your option) any later version.
  *
- * Only the digital gamepad (or nothing) on each port for now; no multitap, no ST-V. The command
- * sequencer is Mednafen's switch coroutine (GCC's __COUNTER__ works in C too). */
+ * No ST-V. The command sequencer is Mednafen's switch coroutine (GCC's __COUNTER__ works in C too). */
 #include <time.h>
 
 #include "parts.h"
+#include "periph.h"
 #include "sh2.h"
 
 enum {
@@ -130,25 +130,11 @@ static bool DirectModeEn[2];
 static bool ExLatchEn[2];
 static uint8_t IOBusState[2];
 
-// The devices: a digital pad (its buttons, set when released as on the bus) or nothing.
-static bool PadConnected[2] = { true, true };
-static uint16_t PadButtons[2] = { 0xCFFF, 0xCFFF };
-static uint16_t PadInput[2];
-
 void VDP2_SetExtLatch(sscpu_timestamp_t event_timestamp, bool status);
-
-static uint8_t DeviceUpdateBus(unsigned port, uint8_t smpc_out, uint8_t smpc_out_asserted)
-{
-	if (!PadConnected[port]) {
-		return smpc_out;
-	}
-	uint8_t tmp = (PadButtons[port] >> ((smpc_out >> 5) << 2)) & 0xF;
-	return 0x10 | (smpc_out & (smpc_out_asserted | 0xE0)) | (tmp & ~smpc_out_asserted);
-}
 
 static void UpdateIOBus(unsigned port, const sscpu_timestamp_t timestamp)
 {
-	IOBusState[port] = DeviceUpdateBus(port, (DataOut[port][DirectModeEn[port]] | ~DataDir[port][DirectModeEn[port]]) & 0x7F, DataDir[port][DirectModeEn[port]]);
+	IOBusState[port] = periphBus(port, timestamp, (DataOut[port][DirectModeEn[port]] | ~DataDir[port][DirectModeEn[port]]) & 0x7F, DataDir[port][DirectModeEn[port]]);
 	bool tmp = (!(IOBusState[0] & 0x40) & ExLatchEn[0]) | (!(IOBusState[1] & 0x40) & ExLatchEn[1]);
 	SCU_SetInt(SCU_INT_PAD, tmp);
 	VDP2_SetExtLatch(timestamp, tmp);
@@ -158,9 +144,8 @@ static void UpdateIOBus(unsigned port, const sscpu_timestamp_t timestamp)
 // Start, -, -, -, L.
 void SMPC_SetPad(unsigned port, uint16_t buttons)
 {
-	if (port < 2) {
-		PadInput[port] = buttons;
-	}
+	const uint8_t data[PERIPH_DATA] = { buttons & 0xFF, buttons >> 8 };
+	SMPC_SetInputData(port, data);
 }
 
 static uint8_t U8_to_BCD(uint8_t v)
@@ -202,6 +187,7 @@ void SMPC_Init(uint8_t area_code_arg, int32_t master_clock_arg)
 {
 	AreaCode = area_code_arg;
 	MasterClock = master_clock_arg;
+	periphInit();
 	SMPC_ClockRatio = 0;
 	SlaveSH2Pending = false;
 	ResetButtonPhysStatus = false;
@@ -252,7 +238,7 @@ void SMPC_Reset(bool powering_up)
 		ExLatchEn[port] = false;
 		UpdateIOBus(port, SH7095_mem_timestamp);
 		if (powering_up) {
-			PadButtons[port] = 0xCFFF;
+			periphPower(port);
 			UpdateIOBus(port, SH7095_mem_timestamp);
 		}
 	}
@@ -298,7 +284,12 @@ int32_t SMPC_StartFrame(struct SatFrame* frame)
 
 void SMPC_EndFrame(struct SatFrame* frame, sscpu_timestamp_t timestamp)
 {
-	(void) frame, (void) timestamp;
+	periphEndFrame(frame, timestamp, CurrentClockDivisor == CLOCK_DIVISOR_28M);
+}
+
+bool smpcClock28M(void)
+{
+	return ((PendingClockDivisor > 0) ? PendingClockDivisor : CurrentClockDivisor) == CLOCK_DIVISOR_28M;
 }
 
 void SMPC_UpdateOutput(void)
@@ -307,11 +298,8 @@ void SMPC_UpdateOutput(void)
 
 void SMPC_UpdateInput(int32_t time_elapsed)
 {
-	(void) time_elapsed;
 	ResetButtonPhysStatus = false;
-	for (unsigned port = 0; port < 2; port++) {
-		PadButtons[port] = (~PadInput[port]) & ~0x3000;
-	}
+	periphUpdateInput(time_elapsed);
 }
 
 void SMPC_Write(sscpu_timestamp_t timestamp, uint8_t A, uint8_t V)
@@ -377,6 +365,7 @@ void SMPC_Write(sscpu_timestamp_t timestamp, uint8_t A, uint8_t V)
 	if (PendingCommand >= 0) {
 		nt = timestamp + 1;
 	}
+	nt = MIN(nt, periphNextEvent());
 	SS_SetEventNT(&events[SS_EVENT_SMPC], nt);
 }
 
@@ -413,6 +402,7 @@ uint8_t SMPC_Read(sscpu_timestamp_t timestamp, uint8_t A)
 
 void SMPC_ResetTS(void)
 {
+	periphResetTS();
 	lastts = 0;
 }
 
@@ -941,7 +931,7 @@ sscpu_timestamp_t SMPC_Update(sscpu_timestamp_t timestamp)
 		}
 	}
 Breakout:;
-	return next_event_ts;
+	return MIN(next_event_ts, periphNextEvent());
 }
 
 void SMPC_SetVBVS(sscpu_timestamp_t event_timestamp, bool vb_status, bool vsync_status)
@@ -962,7 +952,8 @@ void SMPC_SetVBVS(sscpu_timestamp_t event_timestamp, bool vb_status, bool vsync_
 
 void SMPC_LineHook(sscpu_timestamp_t event_timestamp, int32_t out_line, int32_t div, int32_t coord_adj)
 {
-	(void) event_timestamp, (void) out_line, (void) div, (void) coord_adj;
+	periphLineHook(event_timestamp, out_line, div, coord_adj);
+	SS_SetEventNT(&events[SS_EVENT_SMPC], MIN(events[SS_EVENT_SMPC].event_time, periphNextEvent()));
 }
 
 void SMPC_StateAction(struct StateMem* sm, bool load)
@@ -1001,7 +992,7 @@ void SMPC_StateAction(struct StateMem* sm, bool load)
 	STATE_VAR(sm, load, vb);
 	STATE_VAR(sm, load, vsync);
 	STATE_VAR(sm, load, lastts);
-	STATE_VAR(sm, load, PadButtons);
+	periphStateAction(sm, load);
 	if (load) {
 		JRS.CurPort &= 0x1;
 		JRS.OWP &= 0x3F;

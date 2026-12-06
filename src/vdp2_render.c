@@ -3333,6 +3333,26 @@ void VDP2REND_SetVideoParams(bool caspect, int sls, int sle, bool show_h_oversca
 	LineVisLast = sle;
 }
 
+void VDP2REND_GetGunXTranslation(bool clock28m, float* scale, float* offs)
+{
+	*scale = 1.0f;
+	*offs = 0.0f;
+	if (!CorrectAspect && !clock28m) {
+		*scale = 65.0f / 61.0f;
+		*offs = -(21472 - (21472.0f / 65 * 61)) * 0.5f;
+	}
+}
+
+// Mednafen's mouse_scale_x/mouse_offs_x/mouse_offs_y/nominal_width, from VDP2REND_SetGetVideoParams().
+void VDP2REND_GetGunGeometry(struct Vdp2GunGeometry* g)
+{
+	g->scaleX = ShowHOverscan ? 21472.0f : 20821.0f;
+	g->offsX = (ShowHOverscan ? 0 : 651) / 2.0f;
+	g->firstLine = LineVisFirst;
+	g->lines = LineVisLast + 1 - LineVisFirst;
+	g->nominalWidth = !CorrectAspect ? (ShowHOverscan ? 352 : 341) : PAL ? (ShowHOverscan ? 365 : 354) : (ShowHOverscan ? 302 : 292);
+}
+
 void VDP2REND_StartFrame(struct SatFrame* f, bool clock28m, int SurfInterlaceField)
 {
 	NextOutLine = 0;

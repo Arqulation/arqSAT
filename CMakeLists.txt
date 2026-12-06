@@ -42,6 +42,7 @@ add_library(arq_sat STATIC
 	src/sh2jit.c
 	src/sh2jit/a64/backend.c
 	src/sh2jit/x64/backend.c
+	src/periph.c
 	src/smpc.c
 	src/state.c
 	src/vdp1.c
@@ -57,7 +58,7 @@ target_compile_options(arq_sat PRIVATE -O2)
 set_target_properties(arq_sat PROPERTIES C_VISIBILITY_PRESET hidden)
 # The SMPC, VDP1 and CD block coroutines fall through case labels on purpose (as in Mednafen).
 set_source_files_properties(src/cdb.c PROPERTIES COMPILE_OPTIONS "-Wno-implicit-fallthrough;-Wno-type-limits;-Wno-sign-compare")
-set_source_files_properties(src/smpc.c src/vdp1.c PROPERTIES COMPILE_OPTIONS -Wno-implicit-fallthrough)
+set_source_files_properties(src/periph.c src/smpc.c src/vdp1.c PROPERTIES COMPILE_OPTIONS -Wno-implicit-fallthrough)
 set_source_files_properties(deps/libco/libco.c PROPERTIES COMPILE_OPTIONS -Wno-parentheses)
 
 # The GPU renderer (src/vdp1_gl.c) draws with Arqulators' gfx, on Vulkan or GL, and its shaders are compiled
@@ -79,7 +80,7 @@ add_executable(satrun tests/satrun.c)
 set_target_properties(satrun PROPERTIES LINKER_LANGUAGE ${ARQ_SAT_LINKER_LANGUAGE})
 target_link_libraries(satrun arq_sat)
 
-add_library(arq_sat_libretro SHARED libretro/libretro.c)
+add_library(arq_sat_libretro SHARED libretro/libretro.c libretro/controls.c)
 target_link_libraries(arq_sat_libretro arq_sat arqulators-libretro)
 set_target_properties(arq_sat_libretro PROPERTIES PREFIX "" C_VISIBILITY_PRESET hidden LINKER_LANGUAGE ${ARQ_SAT_LINKER_LANGUAGE})
 
@@ -88,7 +89,7 @@ option(ARQ_SAT_APP "Build arq_sat, the standalone SDL2 app" OFF)
 if(ARQ_SAT_APP)
 	set(APP_VULKAN_ARGS VULKAN_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/arqulators/deps/vulkan/include)
 	arqulators_app(arq_sat-app DESCRIPTOR ${CMAKE_CURRENT_SOURCE_DIR}/app.cmake
-		SOURCES libretro/libretro.c app/hooks.c INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/libretro
+		SOURCES libretro/libretro.c libretro/controls.c app/hooks.c INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/libretro
 		LIBS arq_sat arqulators-libretro ${APP_VULKAN_ARGS})
 	set_target_properties(arq_sat-app PROPERTIES LINKER_LANGUAGE ${ARQ_SAT_LINKER_LANGUAGE})
 endif()

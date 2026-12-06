@@ -294,12 +294,26 @@ static sscpu_timestamp_t SH_DMA_EventHandler1(sscpu_timestamp_t et)
 }
 
 static bool AllowMidSync;
+static int32_t cur_clock_div;
+static int32_t MasterClockHz;
+static int64_t UpdateInputLastBigTS;
+void (*satMidFrameInput)(void);
+
+static void UpdateSMPCInput(const sscpu_timestamp_t timestamp)
+{
+	const int32_t elapsed_time = (((int64_t) timestamp * cur_clock_div * 1000 * 1000) - UpdateInputLastBigTS) / MasterClockHz;
+	UpdateInputLastBigTS += (int64_t) elapsed_time * MasterClockHz;
+	SMPC_UpdateInput(elapsed_time);
+}
 
 static sscpu_timestamp_t MidSync(const sscpu_timestamp_t timestamp)
 {
-	(void) timestamp;
 	if (AllowMidSync) {
 		SMPC_UpdateOutput();
+		if (satMidFrameInput) {
+			satMidFrameInput();
+		}
+		UpdateSMPCInput(timestamp);
 		AllowMidSync = false;
 	}
 	return SS_EVENT_DISABLED_TS;
@@ -510,6 +524,8 @@ bool satInit(const uint8_t* bios, size_t biosSize, unsigned smpcArea, int cartTy
 
 	SCU_Init();
 	SMPC_Init(smpcArea, MasterClock);
+	MasterClockHz = MasterClock;
+	UpdateInputLastBigTS = 0;
 	VDP1_Init();
 	VDP2_Init(PAL);
 	CDB_Init();
@@ -523,8 +539,8 @@ bool satInit(const uint8_t* bios, size_t biosSize, unsigned smpcArea, int cartTy
 int32_t satEmulateFrame(struct SatFrame* frame)
 {
 	AllowMidSync = true;
-	int32_t cur_clock_div = SMPC_StartFrame(frame);
-	SMPC_UpdateInput(0);
+	cur_clock_div = SMPC_StartFrame(frame);
+	UpdateSMPCInput(0);
 	VDP2_StartFrame(frame, cur_clock_div == 61);
 	SOUND_StartFrame();
 	cheatApply();
@@ -541,6 +557,7 @@ int32_t satEmulateFrame(struct SatFrame* frame)
 	VDP2_AdjustTS(-end_ts);
 	SMPC_ResetTS();
 	SCU_AdjustTS(-end_ts);
+	UpdateInputLastBigTS -= (int64_t) end_ts * cur_clock_div * 1000 * 1000;
 	CART_AdjustTS(-end_ts);
 	SH7095_mem_timestamp -= end_ts;  // Before the CPUs' AdjustTS
 	for (unsigned c = 0; c < 2; c++) {
@@ -588,7 +605,7 @@ static bool RestoreEvents(const int32_t* times, const uint8_t* order)
 
 bool satStateAction(struct StateMem* sm, bool load)
 {
-	static const char magic[8] = "armSAT2";
+	static const char magic[8] = "armSAT3";
 	if (!load) {
 		sh2SlaveSettle();
 	}
@@ -609,6 +626,7 @@ bool satStateAction(struct StateMem* sm, bool load)
 		}
 	}
 	STATE_VAR(sm, load, next_event_ts);
+	STATE_VAR(sm, load, UpdateInputLastBigTS);
 	STATE_VAR(sm, load, times);
 	STATE_VAR(sm, load, order);
 	STATE_VAR(sm, load, SH7095_mem_timestamp);

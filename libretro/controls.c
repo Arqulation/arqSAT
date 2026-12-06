@@ -1,0 +1,363 @@
+/* Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ *
+ * The frontend's controllers as the Saturn's (periph.h): the pad's buttons where Beetle Saturn puts them, and
+ * its device numbers, so a player's remaps carry over. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "controls.h"
+#include "options.h"
+#include "periph.h"
+#include "vdp2_render.h"
+
+#define DEVICE_3DPAD RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 0)
+#define DEVICE_WHEEL RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 1)
+#define DEVICE_MISSION RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 2)
+#define DEVICE_DMISSION RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 3)
+#define DEVICE_MOUSE RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_MOUSE, 0)
+#define DEVICE_GUN RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_LIGHTGUN, 0)
+#define DEVICE_KEYBOARD RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_KEYBOARD, 0)
+
+enum { PLAYERS = 12 };
+
+static retro_environment_t environ_cb;
+static retro_input_poll_t poll_cb;
+static retro_input_state_t state_cb;
+
+static unsigned device[PLAYERS] = { RETRO_DEVICE_JOYPAD, RETRO_DEVICE_JOYPAD };
+static bool tap[2];
+static int deadzone;           // of 32767
+static int mouseScale = 256;   // 256 = 1:1
+static int mouseRest[PLAYERS][2];
+static bool gunTouch, crosshair;
+// 3D pad: analog mode, and Select held last frame; mission stick: throttle latched (R3), and R3 held.
+static bool analog[PLAYERS], selectHeld[PLAYERS];
+static bool latched[PLAYERS], latchHeld[PLAYERS];
+static int16_t latchedThrottle[PLAYERS];
+static bool analogAtStart = true;
+
+// Mednafen's per-port crosshair colours (ss.input.portN.gun_chairs).
+static const uint32_t crosshairColour[PLAYERS] = {
+	0xFF0000, 0x00FF00, 0xFF00FF, 0xFF8000, 0xFFFF00, 0x00FFFF, 0x0080FF, 0x8000FF, 0xFF80FF, 0x00FF80, 0x8080FF, 0xFF8080,
+};
+
+void controlsCallbacks(retro_environment_t environment, retro_input_poll_t poll, retro_input_state_t state)
+{
+	environ_cb = environment;
+	poll_cb = poll;
+	state_cb = state;
+}
+
+void controlsEnvironment(retro_environment_t cb)
+{
+	static const struct retro_controller_description devices[] = {
+		{ "Control Pad", RETRO_DEVICE_JOYPAD },
+		{ "3D Control Pad", DEVICE_3DPAD },
+		{ "Arcade Racer", DEVICE_WHEEL },
+		{ "Mission Stick", DEVICE_MISSION },
+		{ "Dual Mission Stick", DEVICE_DMISSION },
+		{ "Shuttle Mouse", DEVICE_MOUSE },
+		{ "Virtua Gun / Stunner", DEVICE_GUN },
+		{ "Keyboard", DEVICE_KEYBOARD },
+		{ "None", RETRO_DEVICE_NONE },
+	};
+	static struct retro_controller_info ports[PLAYERS + 1];
+	for (unsigned i = 0; i < PLAYERS; i++) {
+		ports[i] = (struct retro_controller_info) { devices, sizeof(devices) / sizeof(*devices) };
+	}
+	cb(RETRO_ENVIRONMENT_SET_CONTROLLER_INFO, ports);
+}
+
+static enum PeriphType typeOf(unsigned d)
+{
+	switch (d) {
+	case RETRO_DEVICE_JOYPAD: return PERIPH_PAD;
+	case DEVICE_3DPAD: return PERIPH_3DPAD;
+	case DEVICE_WHEEL: return PERIPH_WHEEL;
+	case DEVICE_MISSION: return PERIPH_MISSION;
+	case DEVICE_DMISSION: return PERIPH_DMISSION;
+	case DEVICE_MOUSE: return PERIPH_MOUSE;
+	case DEVICE_GUN: return PERIPH_GUN;
+	case DEVICE_KEYBOARD: return PERIPH_KEYBOARD;
+	default: return PERIPH_NONE;
+	}
+}
+
+void controlsSetDevice(unsigned port, unsigned d)
+{
+	if (port >= PLAYERS) {
+		return;
+	}
+	if (typeOf(d) == PERIPH_3DPAD && typeOf(device[port]) != PERIPH_3DPAD) {
+		analog[port] = analogAtStart;
+	}
+	device[port] = d;
+	SMPC_SetInput(port, typeOf(d));
+	SMPC_SetCrosshairsColor(port, crosshair ? crosshairColour[port] : ~0u);
+}
+
+void controlsApply(void)
+{
+	for (unsigned sp = 0; sp < 2; sp++) {
+		char key[32];
+		snprintf(key, sizeof(key), "arq_sat_multitap_%u", sp + 1);
+		tap[sp] = optionIs(environ_cb, key, "On");
+		SMPC_SetMultitap(sp, tap[sp]);
+	}
+	const char* v = optionValue(environ_cb, "arq_sat_deadzone");
+	deadzone = (v ? atoi(v) : 15) * 32767 / 100;
+	v = optionValue(environ_cb, "arq_sat_mouse_sensitivity");
+	mouseScale = (v ? atoi(v) : 100) * 256 / 100;
+	gunTouch = optionIs(environ_cb, "arq_sat_gun_input", "Touchscreen");
+	crosshair = !optionIs(environ_cb, "arq_sat_crosshair", "Off");
+	analogAtStart = !optionIs(environ_cb, "arq_sat_3dpad_mode", "Digital");
+	for (unsigned port = 0; port < PLAYERS; port++) {
+		SMPC_SetInput(port, typeOf(device[port]));
+		SMPC_SetCrosshairsColor(port, crosshair ? crosshairColour[port] : ~0u);
+	}
+}
+
+static bool button(unsigned port, unsigned id)
+{
+	return state_cb(port, RETRO_DEVICE_JOYPAD, 0, id) != 0;
+}
+
+// A stick's axis (-32767..32767, the deadzone taken out and the rest stretched over the range).
+static int axis(unsigned port, unsigned index, unsigned id)
+{
+	int v = state_cb(port, RETRO_DEVICE_ANALOG, index, id);
+	const int mag = abs(v);
+	if (mag <= deadzone) {
+		return 0;
+	}
+	v = (v < 0 ? -1 : 1) * (int) ((int64_t) (mag - deadzone) * 32767 / (32767 - deadzone));
+	return v < -32767 ? -32767 : v > 32767 ? 32767 : v;
+}
+
+// An analog trigger (0..65535), or the button's.
+static int trigger(unsigned port, unsigned id)
+{
+	int v = state_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_BUTTON, id);
+	if (!v) {
+		v = button(port, id) ? 32767 : 0;
+	}
+	return v * 2 + (v > 0);
+}
+
+static void put16(uint8_t* p, unsigned v)
+{
+	p[0] = v & 0xFF;
+	p[1] = (v >> 8) & 0xFF;
+}
+
+static unsigned buttons(unsigned port, const unsigned* ids, int n)
+{
+	unsigned b = 0;
+	for (int i = 0; i < n; i++) {
+		if (ids[i] != ~0u && button(port, ids[i])) {
+			b |= 1u << i;
+		}
+	}
+	return b;
+}
+
+static void say(const char* text)
+{
+	struct retro_message message = { text, 120 };
+	environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+}
+
+// A press of id (not held from the last frame) toggles *on.
+static bool toggled(unsigned port, unsigned id, bool* held)
+{
+	const bool now = button(port, id);
+	const bool edge = now && !*held;
+	*held = now;
+	return edge;
+}
+
+// Mednafen's US 101-key keyboard: each scancode's key.
+static const struct {
+	uint8_t code;
+	uint16_t key;
+} keys[] = {
+	{ 0x01, RETROK_F9 }, { 0x03, RETROK_F5 }, { 0x04, RETROK_F3 }, { 0x05, RETROK_F1 }, { 0x06, RETROK_F2 },
+	{ 0x07, RETROK_F12 }, { 0x09, RETROK_F10 }, { 0x0A, RETROK_F8 }, { 0x0B, RETROK_F6 }, { 0x0C, RETROK_F4 },
+	{ 0x0D, RETROK_TAB }, { 0x0E, RETROK_BACKQUOTE }, { 0x11, RETROK_LALT }, { 0x12, RETROK_LSHIFT },
+	{ 0x14, RETROK_LCTRL }, { 0x15, RETROK_q }, { 0x16, RETROK_1 }, { 0x17, RETROK_RALT }, { 0x18, RETROK_RCTRL },
+	{ 0x19, RETROK_KP_ENTER }, { 0x1A, RETROK_z }, { 0x1B, RETROK_s }, { 0x1C, RETROK_a }, { 0x1D, RETROK_w },
+	{ 0x1E, RETROK_2 }, { 0x21, RETROK_c }, { 0x22, RETROK_x }, { 0x23, RETROK_d }, { 0x24, RETROK_e },
+	{ 0x25, RETROK_4 }, { 0x26, RETROK_3 }, { 0x29, RETROK_SPACE }, { 0x2A, RETROK_v }, { 0x2B, RETROK_f },
+	{ 0x2C, RETROK_t }, { 0x2D, RETROK_r }, { 0x2E, RETROK_5 }, { 0x31, RETROK_n }, { 0x32, RETROK_b },
+	{ 0x33, RETROK_h }, { 0x34, RETROK_g }, { 0x35, RETROK_y }, { 0x36, RETROK_6 }, { 0x3A, RETROK_m },
+	{ 0x3B, RETROK_j }, { 0x3C, RETROK_u }, { 0x3D, RETROK_7 }, { 0x3E, RETROK_8 }, { 0x41, RETROK_COMMA },
+	{ 0x42, RETROK_k }, { 0x43, RETROK_i }, { 0x44, RETROK_o }, { 0x45, RETROK_0 }, { 0x46, RETROK_9 },
+	{ 0x49, RETROK_PERIOD }, { 0x4A, RETROK_SLASH }, { 0x4B, RETROK_l }, { 0x4C, RETROK_SEMICOLON },
+	{ 0x4D, RETROK_p }, { 0x4E, RETROK_MINUS }, { 0x52, RETROK_QUOTE }, { 0x54, RETROK_LEFTBRACKET },
+	{ 0x55, RETROK_EQUALS }, { 0x58, RETROK_CAPSLOCK }, { 0x59, RETROK_RSHIFT }, { 0x5A, RETROK_RETURN },
+	{ 0x5B, RETROK_RIGHTBRACKET }, { 0x5D, RETROK_BACKSLASH }, { 0x66, RETROK_BACKSPACE }, { 0x69, RETROK_KP1 },
+	{ 0x6B, RETROK_KP4 }, { 0x6C, RETROK_KP7 }, { 0x70, RETROK_KP0 }, { 0x71, RETROK_KP_PERIOD }, { 0x72, RETROK_KP2 },
+	{ 0x73, RETROK_KP5 }, { 0x74, RETROK_KP6 }, { 0x75, RETROK_KP8 }, { 0x76, RETROK_ESCAPE }, { 0x77, RETROK_NUMLOCK },
+	{ 0x78, RETROK_F11 }, { 0x79, RETROK_KP_PLUS }, { 0x7A, RETROK_KP3 }, { 0x7B, RETROK_KP_MINUS },
+	{ 0x7C, RETROK_KP_MULTIPLY }, { 0x7D, RETROK_KP9 }, { 0x7E, RETROK_SCROLLOCK }, { 0x80, RETROK_KP_DIVIDE },
+	{ 0x81, RETROK_INSERT }, { 0x82, RETROK_PAUSE }, { 0x83, RETROK_F7 }, { 0x84, RETROK_PRINT }, { 0x85, RETROK_DELETE },
+	{ 0x86, RETROK_LEFT }, { 0x87, RETROK_HOME }, { 0x88, RETROK_END }, { 0x89, RETROK_UP }, { 0x8A, RETROK_DOWN },
+	{ 0x8B, RETROK_PAGEUP }, { 0x8C, RETROK_PAGEDOWN }, { 0x8D, RETROK_RIGHT },
+};
+
+static void readGun(unsigned port, uint8_t* data)
+{
+	struct Vdp2GunGeometry g;
+	VDP2REND_GetGunGeometry(&g);
+	int x, y;
+	bool off, shoot, start, reload;
+	if (gunTouch) {
+		x = state_cb(port, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_X);
+		y = state_cb(port, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_Y);
+		shoot = state_cb(port, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_PRESSED) != 0;
+		off = x == 0 && y == 0;
+		start = button(port, RETRO_DEVICE_ID_JOYPAD_START);
+		reload = false;
+	} else {
+		x = state_cb(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_SCREEN_X);
+		y = state_cb(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_SCREEN_Y);
+		off = state_cb(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_IS_OFFSCREEN) != 0;
+		shoot = state_cb(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_TRIGGER) != 0;
+		start = state_cb(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_START) != 0;
+		reload = state_cb(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_RELOAD) != 0;
+	}
+	// Screen coordinates (-0x7FFF..0x7FFF over the picture shown) to Mednafen's (mouse_scale/offs).
+	int nx = -16384, ny = -16384;
+	if (!off) {
+		nx = (int) ((x + 0x7FFF) / 65534.0f * g.scaleX + g.offsX);
+		ny = (int) ((y + 0x7FFF) / 65534.0f * g.lines) + g.firstLine;
+	}
+	put16(&data[0], (uint16_t) nx);
+	put16(&data[2], (uint16_t) ny);
+	data[4] = shoot | (start << 1) | ((reload || (off && shoot)) << 2);
+}
+
+static void readPlayer(unsigned port, uint8_t* data)
+{
+	memset(data, 0, PERIPH_DATA);
+	switch (typeOf(device[port])) {
+	case PERIPH_PAD: {
+		// Z, Y, X, R, Up, Down, Left, Right, B, C, A, Start, -, -, -, L
+		static const unsigned ids[16] = {
+			RETRO_DEVICE_ID_JOYPAD_L, RETRO_DEVICE_ID_JOYPAD_X, RETRO_DEVICE_ID_JOYPAD_Y, RETRO_DEVICE_ID_JOYPAD_R2,
+			RETRO_DEVICE_ID_JOYPAD_UP, RETRO_DEVICE_ID_JOYPAD_DOWN, RETRO_DEVICE_ID_JOYPAD_LEFT, RETRO_DEVICE_ID_JOYPAD_RIGHT,
+			RETRO_DEVICE_ID_JOYPAD_A, RETRO_DEVICE_ID_JOYPAD_R, RETRO_DEVICE_ID_JOYPAD_B, RETRO_DEVICE_ID_JOYPAD_START,
+			~0u, ~0u, ~0u, RETRO_DEVICE_ID_JOYPAD_L2,
+		};
+		put16(data, buttons(port, ids, 16));
+		break;
+	}
+	case PERIPH_3DPAD: {
+		// Up, Down, Left, Right, B, C, A, Start, Z, Y, X
+		static const unsigned ids[11] = {
+			RETRO_DEVICE_ID_JOYPAD_UP, RETRO_DEVICE_ID_JOYPAD_DOWN, RETRO_DEVICE_ID_JOYPAD_LEFT, RETRO_DEVICE_ID_JOYPAD_RIGHT,
+			RETRO_DEVICE_ID_JOYPAD_A, RETRO_DEVICE_ID_JOYPAD_R, RETRO_DEVICE_ID_JOYPAD_B, RETRO_DEVICE_ID_JOYPAD_START,
+			RETRO_DEVICE_ID_JOYPAD_L, RETRO_DEVICE_ID_JOYPAD_X, RETRO_DEVICE_ID_JOYPAD_Y,
+		};
+		if (toggled(port, RETRO_DEVICE_ID_JOYPAD_SELECT, &selectHeld[port])) {
+			analog[port] = !analog[port];
+			char text[64];
+			snprintf(text, sizeof(text), "Player %u: 3D Control Pad %s", port + 1, analog[port] ? "analog" : "digital");
+			say(text);
+		}
+		put16(&data[0], buttons(port, ids, 11) | (analog[port] << 12));
+		put16(&data[2], 32768 + axis(port, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X));
+		put16(&data[4], 32768 + axis(port, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y));
+		put16(&data[6], trigger(port, RETRO_DEVICE_ID_JOYPAD_R2));
+		put16(&data[8], trigger(port, RETRO_DEVICE_ID_JOYPAD_L2));
+		break;
+	}
+	case PERIPH_WHEEL: {
+		// Up (left shift), Down (right shift), -, -, B, C, A, Start, Z, Y, X
+		static const unsigned ids[11] = {
+			RETRO_DEVICE_ID_JOYPAD_L2, RETRO_DEVICE_ID_JOYPAD_R2, ~0u, ~0u,
+			RETRO_DEVICE_ID_JOYPAD_A, RETRO_DEVICE_ID_JOYPAD_R, RETRO_DEVICE_ID_JOYPAD_B, RETRO_DEVICE_ID_JOYPAD_START,
+			RETRO_DEVICE_ID_JOYPAD_L, RETRO_DEVICE_ID_JOYPAD_X, RETRO_DEVICE_ID_JOYPAD_Y,
+		};
+		int wheel = axis(port, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X);
+		if (!wheel) {
+			wheel = (button(port, RETRO_DEVICE_ID_JOYPAD_RIGHT) - button(port, RETRO_DEVICE_ID_JOYPAD_LEFT)) * 32767;
+		}
+		put16(&data[0], buttons(port, ids, 11));
+		put16(&data[2], 32767 + wheel);
+		break;
+	}
+	case PERIPH_MISSION:
+	case PERIPH_DMISSION: {
+		// B, C, A, Start, Z, Y, X, R, -, -, -, L
+		static const unsigned ids[12] = {
+			RETRO_DEVICE_ID_JOYPAD_A, RETRO_DEVICE_ID_JOYPAD_R, RETRO_DEVICE_ID_JOYPAD_B, RETRO_DEVICE_ID_JOYPAD_START,
+			RETRO_DEVICE_ID_JOYPAD_L, RETRO_DEVICE_ID_JOYPAD_X, RETRO_DEVICE_ID_JOYPAD_Y, RETRO_DEVICE_ID_JOYPAD_R2,
+			~0u, ~0u, ~0u, RETRO_DEVICE_ID_JOYPAD_L2,
+		};
+		const uint32_t b = buttons(port, ids, 12);
+		data[0] = b & 0xFF;
+		data[1] = (b >> 8) & 0xFF;
+		if (typeOf(device[port]) == PERIPH_DMISSION) {
+			// The right stick first, then the left, their throttles at half.
+			put16(&data[3], 32768 + axis(port, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_X));
+			put16(&data[5], 32768 + axis(port, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_Y));
+			put16(&data[7], 32768);
+			put16(&data[9], 32768 + axis(port, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X));
+			put16(&data[11], 32768 + axis(port, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y));
+			put16(&data[13], 32768);
+		} else {
+			put16(&data[3], 32768 + axis(port, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X));
+			put16(&data[5], 32768 + axis(port, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y));
+			// The throttle on the right stick (up opens it), held where it is with R3.
+			const int16_t throttle = -axis(port, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_Y);
+			if (toggled(port, RETRO_DEVICE_ID_JOYPAD_R3, &latchHeld[port])) {
+				latched[port] = !latched[port];
+				latchedThrottle[port] = throttle;
+				say(latched[port] ? "Throttle held" : "Throttle let go");
+			}
+			put16(&data[7], 32768 + (latched[port] ? latchedThrottle[port] : throttle));
+		}
+		break;
+	}
+	case PERIPH_MOUSE: {
+		for (int i = 0; i < 2; i++) {
+			const int raw = state_cb(port, RETRO_DEVICE_MOUSE, 0, i ? RETRO_DEVICE_ID_MOUSE_Y : RETRO_DEVICE_ID_MOUSE_X);
+			const int v = raw * mouseScale + mouseRest[port][i];
+			const int whole = v >> 8;
+			mouseRest[port][i] = v - (whole << 8);
+			put16(&data[i * 2], (uint16_t) (int16_t) whole);
+		}
+		const bool start = button(port, RETRO_DEVICE_ID_JOYPAD_START) || state_cb(port, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_BUTTON_4) ||
+		                   state_cb(port, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_BUTTON_5);
+		data[4] = (state_cb(port, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_LEFT) != 0) | ((state_cb(port, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_RIGHT) != 0) << 1) |
+		          ((state_cb(port, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_MIDDLE) != 0) << 2) | (start << 3);
+		break;
+	}
+	case PERIPH_GUN:
+		readGun(port, data);
+		break;
+	case PERIPH_KEYBOARD:
+		for (size_t i = 0; i < sizeof(keys) / sizeof(*keys); i++) {
+			if (state_cb(port, RETRO_DEVICE_KEYBOARD, 0, keys[i].key)) {
+				data[keys[i].code >> 3] |= 1 << (keys[i].code & 7);
+			}
+		}
+		break;
+	default:
+		break;
+	}
+}
+
+void controlsRead(void)
+{
+	const unsigned players = (tap[0] ? 6 : 1) + (tap[1] ? 6 : 1);
+	for (unsigned port = 0; port < players; port++) {
+		uint8_t data[PERIPH_DATA];
+		readPlayer(port, data);
+		SMPC_SetInputData(port, data);
+	}
+}

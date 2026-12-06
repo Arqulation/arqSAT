@@ -11,6 +11,7 @@
 
 #include "archive.h"
 #include "cheat.h"
+#include "controls.h"
 #include "disc.h"
 #include "game.h"
 #include "libretro.h"
@@ -148,6 +149,7 @@ static bool addImage(void)
 static struct retro_core_option_v2_category categories[] = {
 	{ "system", "System", "The console, its cartridge and BIOS settings." },
 	{ "video", "Video", "The picture." },
+	{ "input", "Input", "The controllers." },
 	{ NULL, NULL, NULL },
 };
 
@@ -189,6 +191,24 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"1 Frame shows each picture a frame later, so the CPU doesn't wait for the backgrounds to finish drawing: "
 		"faster where they're heavy, at a frame more lag. Software renderer only.",
 		NULL, "video", CHOICES({ "Off", NULL }, { "1 Frame", NULL }), "Off" },
+	{ "arq_sat_multitap_1", "Multitap (Port 1)", NULL, "Six players on the first port. Applies when a game next starts.",
+		NULL, "input", CHOICES({ "Off", NULL }, { "On", NULL }), "Off" },
+	{ "arq_sat_multitap_2", "Multitap (Port 2)", NULL, "Six players on the second port. Applies when a game next starts.",
+		NULL, "input", CHOICES({ "Off", NULL }, { "On", NULL }), "Off" },
+	{ "arq_sat_3dpad_mode", "3D Control Pad Mode", NULL,
+		"The mode a 3D Control Pad starts in; Select switches it. Some games only see analog if it's on when they start.",
+		NULL, "input", CHOICES({ "Analog", NULL }, { "Digital", NULL }), "Analog" },
+	{ "arq_sat_deadzone", "Analog Deadzone", NULL, "How far a stick moves before it counts.",
+		NULL, "input", CHOICES({ "0%", NULL }, { "5%", NULL }, { "10%", NULL }, { "15%", NULL }, { "20%", NULL }, { "25%", NULL }, { "30%", NULL }), "15%" },
+	{ "arq_sat_mouse_sensitivity", "Mouse Sensitivity", NULL, NULL,
+		NULL, "input", CHOICES({ "25%", NULL }, { "50%", NULL }, { "75%", NULL }, { "100%", NULL }, { "125%", NULL }, { "150%", NULL }, { "200%", NULL }), "100%" },
+	{ "arq_sat_gun_input", "Gun Input", NULL, "Light Gun takes the frontend's light gun; Touchscreen aims where the screen is touched.",
+		NULL, "input", CHOICES({ "Light Gun", NULL }, { "Touchscreen", NULL }), "Light Gun" },
+	{ "arq_sat_crosshair", "Gun Crosshair", NULL, "A crosshair where each gun points, in its player's colour. Software renderer.",
+		NULL, "input", CHOICES({ "On", NULL }, { "Off", NULL }), "On" },
+	{ "arq_sat_midframe_input", "Mid-frame Input", NULL,
+		"On reads the controllers again in each frame's vertical blank, as Mednafen does: a little less lag in some games.",
+		NULL, "input", CHOICES({ "Off", NULL }, { "On", NULL }), "Off" },
 	{ NULL, NULL, NULL, NULL, NULL, NULL, { { NULL, NULL } }, NULL },
 };
 static struct retro_core_options_v2 options = { categories, optionDefinitions };
@@ -204,11 +224,7 @@ void retro_set_environment(retro_environment_t cb)
 		setEject, getEject, getImageIndex, setImageIndex, getNumImages, replaceImage, addImage,
 	};
 	cb(RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE, &diskControl);
-	static const struct retro_controller_description pads[] = {
-		{ "Control Pad", RETRO_DEVICE_JOYPAD },
-	};
-	static const struct retro_controller_info ports[] = { { pads, 1 }, { pads, 1 }, { NULL, 0 } };
-	cb(RETRO_ENVIRONMENT_SET_CONTROLLER_INFO, (void*) ports);
+	controlsEnvironment(cb);
 	static const struct retro_input_descriptor desc[] = {
 #define PAD(port) \
 		{ port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_LEFT, "D-Pad Left" }, \
@@ -237,7 +253,7 @@ void retro_set_audio_sample(retro_audio_sample_t cb) { (void) cb; }
 void retro_set_audio_sample_batch(retro_audio_sample_batch_t cb) { audio_batch_cb = cb; }
 void retro_set_input_poll(retro_input_poll_t cb) { input_poll_cb = cb; }
 void retro_set_input_state(retro_input_state_t cb) { input_state_cb = cb; }
-void retro_set_controller_port_device(unsigned port, unsigned device) { (void) port, (void) device; }
+void retro_set_controller_port_device(unsigned port, unsigned device) { controlsSetDevice(port, device); }
 void retro_init(void) {}
 void retro_deinit(void) {}
 
@@ -286,6 +302,19 @@ static uint8_t* readSystemFile(const char* name, size_t* size)
 	char path[4096];
 	snprintf(path, sizeof(path), "%s/%s", dir, name);
 	return readFile(path, size);
+}
+
+static void readAgain(void)
+{
+	input_poll_cb();
+	controlsRead();
+}
+
+static void applyInputOptions(void)
+{
+	controlsCallbacks(environ_cb, input_poll_cb, input_state_cb);
+	controlsApply();
+	satMidFrameInput = optionOn("arq_sat_midframe_input", "On") ? readAgain : NULL;
 }
 
 static void applyVideoOptions(void)
@@ -617,6 +646,7 @@ bool retro_load_game(const struct retro_game_info* info)
 	struct tm ht;
 	localtime_r(&now, &ht);
 	SMPC_SetRTC(&ht, lang);
+	applyInputOptions();
 	trayOpen = false;
 	CDB_SetDisc(false, disc);
 	cartBackupPath();
@@ -684,6 +714,7 @@ void retro_unload_game(void)
 		return;
 	}
 	cartBackupSave();
+	satMidFrameInput = NULL;
 	SOUND_Close();
 	VDP1_Close();
 	VDP2REND_Close();
@@ -703,25 +734,6 @@ void retro_unload_game(void)
 unsigned retro_get_region(void)
 {
 	return pal ? RETRO_REGION_PAL : RETRO_REGION_NTSC;
-}
-
-// The pad's buttons in SMPC_SetPad's order (Z, Y, X, R, Up, Down, Left, Right, B, C, A, Start, -, -,
-// -, L), laid out as Beetle Saturn lays them out.
-static uint16_t readPad(unsigned port)
-{
-	static const unsigned ids[16] = {
-		RETRO_DEVICE_ID_JOYPAD_L, RETRO_DEVICE_ID_JOYPAD_X, RETRO_DEVICE_ID_JOYPAD_Y, RETRO_DEVICE_ID_JOYPAD_R2,
-		RETRO_DEVICE_ID_JOYPAD_UP, RETRO_DEVICE_ID_JOYPAD_DOWN, RETRO_DEVICE_ID_JOYPAD_LEFT, RETRO_DEVICE_ID_JOYPAD_RIGHT,
-		RETRO_DEVICE_ID_JOYPAD_A, RETRO_DEVICE_ID_JOYPAD_R, RETRO_DEVICE_ID_JOYPAD_B, RETRO_DEVICE_ID_JOYPAD_START,
-		~0u, ~0u, ~0u, RETRO_DEVICE_ID_JOYPAD_L2,
-	};
-	uint16_t buttons = 0;
-	for (int i = 0; i < 16; i++) {
-		if (ids[i] != ~0u && input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, ids[i])) {
-			buttons |= 1 << i;
-		}
-	}
-	return buttons;
 }
 
 // The lines of the displayed rectangle at one width (the widest; narrower ones stretched).
@@ -763,10 +775,10 @@ void retro_run(void)
 	bool updated = false;
 	if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated) && updated) {
 		applyVideoOptions();
+		applyInputOptions();
 	}
 	input_poll_cb();
-	SMPC_SetPad(0, readPad(0));
-	SMPC_SetPad(1, readPad(1));
+	controlsRead();
 	// (The larger picture only while the GPU's VDP1 is up; the buffers are sized for it either way.)
 	const int scale = vdp1GlOn() ? vdp1GlScale() : 1;
 	struct SatFrame f = { pixels, 704 * scale, lineWidths, 0, 0, 0, 0, sound, 4096, 0, false, false, scale };

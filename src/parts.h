@@ -28,6 +28,8 @@ struct SatFrame {
 // cartType: CART_*; cartRom: the ROM cartridges' 2 MiB; hacks: HORRIBLEHACK_*.
 bool satInit(const uint8_t* bios, size_t biosSize, unsigned smpcArea, int cartType, const uint8_t* cartRom, size_t cartRomSize, uint32_t hacks);
 int32_t satEmulateFrame(struct SatFrame* frame);
+// Called mid-frame (in vertical blanking), for a frontend to read the controllers again (Mednafen's MidSync).
+extern void (*satMidFrameInput)(void);
 // Saves (load false; with sm->data NULL it only counts sm->pos) or loads the whole machine.
 bool satStateAction(struct StateMem* sm, bool load);
 

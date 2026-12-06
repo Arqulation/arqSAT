@@ -11,6 +11,7 @@
 #define _GNU_SOURCE
 #include <dirent.h>
 #include <signal.h>
+#include <ctype.h>
 #include <stdio.h>
 #include <sys/time.h>
 #include <ucontext.h>
@@ -24,6 +25,7 @@
 #include "disc.h"
 #include "game.h"
 #include "parts.h"
+#include "periph.h"
 #include "sh2.h"
 #include "sh2jit.h"
 #include "vdp2_render.h"
@@ -308,6 +310,58 @@ static uint16_t padAt(int i)
 	return pad;
 }
 
+// SATRUN_DEV=player:type,... (pad, 3dpad, mouse, wheel, mission, dmission, gun, keyboard, none) and
+// SATRUN_TAP=1, 2 or 12 (multitaps on those ports) set the controllers up.
+static void devicesSetUp(void)
+{
+	static const char* const names[] = { "none", "pad", "3dpad", "mouse", "wheel", "mission", "dmission", "gun", "keyboard" };
+	const char* tap = getenv("SATRUN_TAP");
+	SMPC_SetMultitap(0, tap && strchr(tap, '1'));
+	SMPC_SetMultitap(1, tap && strchr(tap, '2'));
+	for (const char* p = getenv("SATRUN_DEV"); p && *p;) {
+		unsigned port = 0;
+		char name[16] = "";
+		if (sscanf(p, "%u:%15[a-z0-9]", &port, name) == 2) {
+			for (unsigned t = 0; t < sizeof(names) / sizeof(*names); t++) {
+				if (!strcmp(name, names[t])) {
+					SMPC_SetInput(port, (enum PeriphType) t);
+				}
+			}
+		}
+		p = strchr(p, ',');
+		p = p ? p + 1 : NULL;
+	}
+}
+
+// SATRUN_INPUT=from-to:player:hexbytes,...: a controller's input data (periph.h's layout) over frames.
+static void inputAt(int i)
+{
+	static uint8_t data[12][PERIPH_DATA];
+	static bool given[12];
+	for (const char* p = getenv("SATRUN_INPUT"); p && *p;) {
+		int from = 0, to = 0, n = 0;
+		unsigned port = 0;
+		if (sscanf(p, "%d-%d:%u:%n", &from, &to, &port, &n) == 3 && port < 12) {
+			given[port] = true;
+			if (i == from) {
+				memset(data[port], 0, PERIPH_DATA);
+				for (int k = 0; k < PERIPH_DATA && isxdigit((unsigned char) p[n + 2 * k]) && isxdigit((unsigned char) p[n + 2 * k + 1]); k++) {
+					sscanf(p + n + 2 * k, "%2hhx", &data[port][k]);
+				}
+			} else if (i == to + 1) {
+				memset(data[port], 0, PERIPH_DATA);
+			}
+		}
+		p = strchr(p, ',');
+		p = p ? p + 1 : NULL;
+	}
+	for (unsigned port = 0; port < 12; port++) {
+		if (given[port]) {
+			SMPC_SetInputData(port, data[port]);
+		}
+	}
+}
+
 static uint64_t hashPicture(const struct SatFrame* f)
 {
 	uint64_t h = 1469598103934665603ULL;
@@ -583,6 +637,7 @@ int main(int argc, char** argv)
 	if (wav) {
 		fwrite("RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x02\0\x44\xAC\0\0\x10\xB1\x02\0\x04\0\x10\0data\0\0\0\0", 1, 44, wav);
 	}
+	devicesSetUp();
 	for (int i = 1; i <= frames; i++) {
 		if (i == 2 && getenv("SATRUN_DSPFUZZ")) {
 			dspFuzz(atoi(getenv("SATRUN_DSPFUZZ")));
@@ -604,6 +659,7 @@ int main(int argc, char** argv)
 		}
 		satTraceBus = (i == traceAt);
 		SMPC_SetPad(0, padAt(i));
+		inputAt(i);
 		f.pixels = pixels;
 		f.lineWidths = lineWidths;
 		satEmulateFrame(&f);
@@ -635,6 +691,14 @@ int main(int argc, char** argv)
 			char path[1024];
 			snprintf(path, sizeof(path), "%s-%05d.ppm", shots, i);
 			savePicture(&f, path);
+		}
+		// SATRUN_OREG=1: the SMPC's output registers (the last INTBACK's controller report) at the SATRUN_AT frames.
+		if (getenv("SATRUN_OREG") && atFrame(at, i)) {
+			printf("frame %5d oreg", i);
+			for (unsigned r = 0; r < 32; r++) {
+				printf(" %02x", SMPC_Read(0, 0x10 + r));
+			}
+			printf(" | latched h %03x v %03x\n", VDP2_Read16_DB(0x25F80008), VDP2_Read16_DB(0x25F8000A));
 		}
 		// SATRUN_PEEK=address,address...: the word at each, at the SATRUN_AT frames.
 		if (getenv("SATRUN_PEEK") && atFrame(at, i)) {

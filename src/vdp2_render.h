@@ -87,6 +87,14 @@ void VDP2REND_SetThreaded(bool on);
 void VDP2REND_SetFrameDelay(bool on);
 void VDP2REND_SetLineThread(bool on);
 void VDP2REND_SetVideoParams(bool caspect, int sls, int sle, bool show_h_overscan, bool dohblend);
+void VDP2REND_GetGunXTranslation(bool clock28m, float* scale, float* offs);
+// Where a gun's nominal coordinates fall on the shown picture: X 0-21472 across scaleX from offsX, Y in lines
+// from firstLine.
+struct Vdp2GunGeometry {
+	float scaleX, offsX;
+	int firstLine, lines, nominalWidth;
+};
+void VDP2REND_GetGunGeometry(struct Vdp2GunGeometry* g);
 void VDP2REND_StartFrame(struct SatFrame* frame, bool clock28m, int SurfInterlaceField);
 void VDP2REND_EndFrame(void);
 void VDP2REND_Reset(bool powering_up);
