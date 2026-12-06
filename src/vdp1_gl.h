@@ -72,6 +72,8 @@ void vdp1GlSetExact(bool on);
 void vdp1GlSetMeshBlend(bool on);
 // On: Gouraud shading in finer steps where the GPU mixes the picture (vdp2GlCompose), from 2x up.
 void vdp1GlSetFineShading(bool on);
+// How finely quads are split: 0 two triangles, 1 a cell per 16 dots (up to 16 x 16), 2 a cell per 8 (up to 32 x 32).
+void vdp1GlSetTessellation(int level);
 void vdp1GlDrawLines(int which, const struct Vdp1GlQuad* q, const struct Vdp1GlLine* lines, int count, const uint32_t* made);
 void vdp1GlErase(int which, int x0, int y0, int x1, int y1, uint16_t word);
 void vdp1GlPoke(int which, int x, int y, uint16_t word);

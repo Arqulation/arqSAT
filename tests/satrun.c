@@ -593,6 +593,8 @@ int main(int argc, char** argv)
 			VDP2REND_SetCompose(getenv("SATRUN_GPUMIX") && atoi(getenv("SATRUN_GPUMIX")));
 			// SATRUN_FINE=1: Gouraud shading in finer steps where the GPU mixes.
 			vdp1GlSetFineShading(getenv("SATRUN_FINE") && atoi(getenv("SATRUN_FINE")));
+			// SATRUN_TESS=0, 1 or 2: the quad tessellation (1 by default).
+			vdp1GlSetTessellation(getenv("SATRUN_TESS") ? atoi(getenv("SATRUN_TESS")) : 1);
 		}
 	}
 	// SATRUN_RBGSCALE=n: the rotating backgrounds drawn at most at n times the resolution in a larger picture.

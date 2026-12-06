@@ -23,10 +23,12 @@
 #include "wide_vdp1lines.comp.h"
 #include "wide_vdp1resolve.frag.h"
 
-enum { FB_W = 512, FB_H = 256, ATLAS_W = 2048, ATLAS_H = 1024, GRID_MOST = 16, VERTS_MOST = 24576, KEPT = 4096 };
+enum { FB_W = 512, FB_H = 256, ATLAS_W = 2048, ATLAS_H = 1024, GRID_MOST = 32, VERTS_MOST = 24576, KEPT = 4096 };
 // vdp1.frag's flags.
 enum { F_TEXTURED = 1, F_MESH = 2, F_GOURAUD = 4, F_HALF_FG = 8, F_HALF_BG = 16, F_MSB_ON = 32, F_CLIP_IN = 64, F_CLIP_OUT = 128, F_MESH_BLEND = 256 };
 static bool MeshBlend;
+// A quad's grid: a cell for each this many dots of its larger side (0: a single cell), at most gridMost.
+static int GridDots = 16, GridMost = 16;
 
 // The device everything here draws with (NULL: none).
 static GfxDevice* D;
@@ -739,10 +741,10 @@ void vdp1GlDraw(int which, const struct Vdp1GlQuad* q)
 
 	const bool backdrop = flags & (F_HALF_BG | F_MSB_ON | F_MESH_BLEND);
 	int grid = 1;
-	if (!flat && !q->line && ((flags & F_TEXTURED) || (flags & F_GOURAUD))) {
+	if (GridDots && !flat && !q->line && ((flags & F_TEXTURED) || (flags & F_GOURAUD))) {
 		const float span = (maxX - minX) > (maxY - minY) ? (maxX - minX) : (maxY - minY);
-		grid = (int) (span / 16.0f) + 2;
-		grid = grid > GRID_MOST ? GRID_MOST : grid;
+		grid = (int) (span / (float) GridDots) + 2;
+		grid = grid > GridMost ? GridMost : grid;
 	}
 	const int verts = grid * grid * 6 + (rimmed ? 8 * 6 : 0);
 	const bool textured = q->w > 0 && q->h > 0;
@@ -955,6 +957,12 @@ static void cpuDraw(void)
 bool vdp1GlExact(void)
 {
 	return G.on && X.on && !X.off;
+}
+
+void vdp1GlSetTessellation(int level)
+{
+	GridDots = level <= 0 ? 0 : level == 1 ? 16 : 8;
+	GridMost = level >= 2 ? GRID_MOST : 16;
 }
 
 void vdp1GlSetMeshBlend(bool on)

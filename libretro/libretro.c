@@ -225,6 +225,11 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"On draws meshed sprites and polygons (often shadows and see-through parts) half-transparent instead of as a "
 		"checkerboard where they're over other sprites or polygons. Over backgrounds they stay a checkerboard.",
 		NULL, "video", CHOICES({ "Off", NULL }, { "On", NULL }), "Off" },
+	{ "arq_sat_tessellation", "Quad Tessellation", NULL,
+		"How finely the OpenGL and Vulkan renderers split distorted sprites and polygons. Off draws each as two "
+		"triangles, the fastest, but a distorted texture bends along its diagonal. High follows the Saturn more "
+		"closely on large ones.",
+		NULL, "video", CHOICES({ "Off", NULL }, { "On", NULL }, { "High", NULL }), "On" },
 	{ "arq_sat_fine_shading", "Fine Shading", NULL,
 		"On shades polygons and sprites in finer steps than the Saturn's, without its bands. OpenGL and Vulkan renderers "
 		"at 2x and up; at 2x it applies when a game next starts.",
@@ -421,6 +426,7 @@ static void applyVideoOptions(void)
 	VDP1_SetMeshBlend(optionOn("arq_sat_mesh", "On"));
 	VDP1_SetWireframe(optionOn("arq_sat_wireframe", "On"));
 	vdp1GlSetFineShading(optionOn("arq_sat_fine_shading", "On"));
+	vdp1GlSetTessellation(optionOn("arq_sat_tessellation", "Off") ? 0 : optionOn("arq_sat_tessellation", "High") ? 2 : 1);
 	deinterlace = optionOn("arq_sat_deinterlace", "Bob") ? 1 : optionOn("arq_sat_deinterlace", "Blend") ? 2 : 0;
 	const unsigned turned = (unsigned) optionNumber("arq_sat_rotate", 0) / 90 & 3;
 	if (turned != rotation) {
