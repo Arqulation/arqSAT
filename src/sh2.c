@@ -13,7 +13,8 @@
  *
  * Mednafen's notes on what it leaves approximate apply here too: overall timing, DMA timing and
  * bus priority, misaligned accesses, address errors one instruction early, SCI/UBC/BSC mostly
- * unemulated. The data cache is emulated in every mode but Fast and Fastest's work RAM reads. In
+ * unemulated. The data cache is emulated in every mode but Fast and Fastest's work RAM reads (other
+ * than the BIOS's variables at 0x06000300-0x060003FF). In
  * Exact, instruction fetches go through the cache too and the slave catches up with the master at
  * its bus accesses (Mednafen's instruction-cache emulation, which it turns on only for a few games),
  * here for every game, with the slave as a coroutine instead of Mednafen's resumable loop. */
@@ -1719,8 +1720,9 @@ static INLINE uint32_t MemRead(struct Sh2* c, uint32_t A, unsigned size, int isI
 	switch (region) {
 	case 0:
 		if (LIKELY(c->CCR & CCR_CE)) {
-			if (SH2_MODE <= SH2_MODE_FAST && (((A >> 21) & 0x3F) == 1 || (A & 0x06000000) == 0x06000000 || !(A & 0x07F00000))) {
-				// Fast: no data cache. A read of the work RAMs or the BIOS is a hit, from memory.
+			if (SH2_MODE <= SH2_MODE_FAST && (((A >> 21) & 0x3F) == 1 || ((A & 0x06000000) == 0x06000000 && (A & 0xFFF00) != 0x300) || !(A & 0x07F00000))) {
+				// Fast: no data cache. A read of the work RAMs or the BIOS is a hit, from memory, but
+				// for the BIOS's variables at 0x06000300, which each CPU reads through its own cache.
 				const uint32_t A27 = A & 0x07FFFFFF;
 				const uintptr_t m = SH7095_FastMap[A27 >> SH7095_EXT_MAP_GRAN_BITS];
 				retval = size == 1 ? ne16_rbo_be8((const void*) m, A27) : size == 2 ? ne16_rbo_be16((const void*) m, A27) : ne16_rbo_be32((const void*) m, A27);

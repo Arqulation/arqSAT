@@ -1145,6 +1145,7 @@ static void callHelperCold(struct Ctx* x, const void* fn, uint8_t* const* from, 
 }
 
 // eax = (esi's bits 31-25 == 3, the high work RAM) with its alignment for size; then compared with 3.
+// The BIOS's variables, 0x06000300-0x060003FF, go through the helper's cache (biosVarsCheck).
 static uint8_t* ramCheck(struct Ctx* x, unsigned size)
 {
 	struct Emitter* e = &x->e;
@@ -1159,6 +1160,16 @@ static uint8_t* ramCheck(struct Ctx* x, unsigned size)
 	return xJcc(e, CC_NE, NULL);
 }
 
+// With eax the high work RAM offset: a jump when it's in the BIOS's variables.
+static uint8_t* biosVarsCheck(struct Ctx* x)
+{
+	struct Emitter* e = &x->e;
+	xMovRR(e, 4, RCX, RAX);
+	xShiftI(e, X_SHR, 4, R(RCX), 8);
+	xAluI(e, X_CMP, 4, R(RCX), 3);
+	return xJcc(e, CC_E, NULL);
+}
+
 // Fastest: a read or write of the high work RAM in line (ea in esi; a read's value into eax
 // zero-extended from its size, a write's from edx), anything else through the helper. A write still
 // counts against a wait loop.
@@ -1169,6 +1180,7 @@ static void emitRamAccess(struct Ctx* x, unsigned size, bool write, const void* 
 	uint8_t* code = NULL;
 	xMovRR(e, 4, RAX, RSI);
 	xAluI(e, X_AND, 4, R(RAX), 0xFFFFF);
+	uint8_t* const vars = biosVarsCheck(x);
 	if (write) {
 		// A write over compiled code goes the long way, which drops the code.
 		xMovRR(e, 4, RCX, RAX);
@@ -1195,8 +1207,8 @@ static void emitRamAccess(struct Ctx* x, unsigned size, bool write, const void* 
 	} else {
 		xMovzx(e, RAX, size, MI(RRAM, RAX, 1, 0));
 	}
-	uint8_t* const from[2] = { slow, code };
-	callHelperCold(x, fn, from, 2);
+	uint8_t* const from[3] = { slow, code, vars };
+	callHelperCold(x, fn, from, 3);
 	// (A cycle for the access, which the others' bus timing would add.)
 	tsStep(x);
 }
@@ -1211,6 +1223,7 @@ static void emitRamReadFast(struct Ctx* x, unsigned size, const void* fn)
 	uint8_t* const off = xJcc(e, CC_E, NULL);
 	xMovRR(e, 4, RAX, RSI);
 	xAluI(e, X_AND, 4, R(RAX), 0xFFFFF);
+	uint8_t* const vars = biosVarsCheck(x);
 	if (size == 1) {
 		xAluI(e, X_XOR, 4, R(RAX), 1);
 		xMovzx(e, RAX, 1, MI(RRAM, RAX, 1, 0));
@@ -1225,8 +1238,8 @@ static void emitRamReadFast(struct Ctx* x, unsigned size, const void* fn)
 	xCmov(e, CC_L, 4, RMA, R(RCX));
 	st(x, RMA, OFF(MA_until));
 	updateMAK(x);
-	uint8_t* const from[2] = { slow, off };
-	callHelperCold(x, fn, from, 2);
+	uint8_t* const from[3] = { slow, off, vars };
+	callHelperCold(x, fn, from, 3);
 }
 
 // MA_until = max(MA_until, MM_until, timestamp + 1); MM_until = MA_until + extra (memory kept current).

@@ -1208,6 +1208,16 @@ static void callHelperCold(struct Ctx* x, const void* fn, a64ins* const* from, u
 	a64_patch(back, x->e.p);
 }
 
+// With w9 the high work RAM offset: a branch when it's in the BIOS's variables, 0x06000300-0x060003FF,
+// which go through the helper's cache.
+static a64ins* biosVarsCheck(struct Ctx* x)
+{
+	struct A64* e = &x->e;
+	a64_lsr_w_imm(e, 10, 9, 8);
+	a64_cmp_w_imm(e, 10, 3);
+	return a64_bcond(e, A64_EQ);
+}
+
 // Fastest: a read or write of the high work RAM in line (ea in w1; a read's value into w0 unextended
 // past its size's load, a write's from w2), anything else through the helper. A write still counts
 // against a wait loop.
@@ -1225,6 +1235,7 @@ static void emitRamAccess(struct Ctx* x, unsigned size, bool write, const void* 
 	a64ins* slow = a64_bcond(e, A64_NE);
 	a64ins* code = NULL;
 	a64_ubfm_w(e, 9, 1, 0, 19);
+	a64ins* const vars = biosVarsCheck(x);
 	if (write) {
 		// A write over compiled code goes the long way, which drops the code.
 		a64_lsr_w_imm(e, 10, 9, 1);
@@ -1260,8 +1271,8 @@ static void emitRamAccess(struct Ctx* x, unsigned size, bool write, const void* 
 	} else {
 		a64_ldrb_w_reg(e, 0, RRAM, 9);
 	}
-	a64ins* const from[2] = { slow, code };
-	callHelperCold(x, fn, from, 2);
+	a64ins* const from[3] = { slow, code, vars };
+	callHelperCold(x, fn, from, 3);
 	// (A cycle for the access, which the others' bus timing would add.)
 	tsStep(x);
 }
@@ -1281,6 +1292,7 @@ static void emitRamReadFast(struct Ctx* x, unsigned size, const void* fn)
 	a64ins* slow = a64_bcond(e, A64_NE);
 	a64ins* off = a64_cbz_x(e, RRAM);
 	a64_ubfm_w(e, 9, 1, 0, 19);
+	a64ins* const vars = biosVarsCheck(x);
 	if (size == 1) {
 		a64_eor_w_imm(e, 9, 9, 1);
 		a64_ldrb_w_reg(e, 0, RRAM, 9);
@@ -1295,8 +1307,8 @@ static void emitRamReadFast(struct Ctx* x, unsigned size, const void* fn)
 	a64_csel_w(e, RMA, 9, RMA, A64_LT);
 	st(x, RMA, OFF(MA_until));
 	updateMAK(e);
-	a64ins* const from[2] = { slow, off };
-	callHelperCold(x, fn, from, 2);
+	a64ins* const from[3] = { slow, off, vars };
+	callHelperCold(x, fn, from, 3);
 }
 
 // WB_READx(n, ea in w1)
