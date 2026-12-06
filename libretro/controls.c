@@ -20,6 +20,7 @@
 #define DEVICE_MOUSE RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_MOUSE, 0)
 #define DEVICE_GUN RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_LIGHTGUN, 0)
 #define DEVICE_KEYBOARD RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_KEYBOARD, 0)
+#define DEVICE_JPKEYBOARD RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_KEYBOARD, 1)
 
 enum { PLAYERS = 12 };
 
@@ -62,6 +63,7 @@ void controlsEnvironment(retro_environment_t cb)
 		{ "Shuttle Mouse", DEVICE_MOUSE },
 		{ "Virtua Gun / Stunner", DEVICE_GUN },
 		{ "Keyboard", DEVICE_KEYBOARD },
+		{ "Keyboard (Japanese)", DEVICE_JPKEYBOARD },
 		{ "None", RETRO_DEVICE_NONE },
 	};
 	static struct retro_controller_info ports[PLAYERS + 1];
@@ -82,6 +84,7 @@ static enum PeriphType typeOf(unsigned d)
 	case DEVICE_MOUSE: return PERIPH_MOUSE;
 	case DEVICE_GUN: return PERIPH_GUN;
 	case DEVICE_KEYBOARD: return PERIPH_KEYBOARD;
+	case DEVICE_JPKEYBOARD: return PERIPH_JPKEYBOARD;
 	default: return PERIPH_NONE;
 	}
 }
@@ -207,6 +210,21 @@ static const struct {
 	{ 0x86, RETROK_LEFT }, { 0x87, RETROK_HOME }, { 0x88, RETROK_END }, { 0x89, RETROK_UP }, { 0x8A, RETROK_DOWN },
 	{ 0x8B, RETROK_PAGEUP }, { 0x8C, RETROK_PAGEDOWN }, { 0x8D, RETROK_RIGHT },
 };
+
+// The Japanese keyboard: the same scancodes without the numpad's, and its own keys on ones a host
+// keyboard has (Kana, Henkan, Muhenkan, Ro, Yen).
+static const struct {
+	uint8_t code;
+	uint16_t key;
+} jpKeys[] = {
+	{ 0x13, RETROK_MENU }, { 0x64, RETROK_RSUPER }, { 0x67, RETROK_LSUPER }, { 0x51, RETROK_OEM_102 }, { 0x6A, RETROK_F13 },
+};
+
+static bool numpad(uint8_t code)
+{
+	return code == 0x19 || code == 0x69 || (code >= 0x6B && code <= 0x6C) || (code >= 0x70 && code <= 0x75) || code == 0x77 ||
+	       (code >= 0x79 && code <= 0x7D) || code == 0x80;
+}
 
 static void readGun(unsigned port, uint8_t* data)
 {
@@ -341,12 +359,20 @@ static void readPlayer(unsigned port, uint8_t* data)
 		readGun(port, data);
 		break;
 	case PERIPH_KEYBOARD:
+	case PERIPH_JPKEYBOARD: {
+		const bool jp = typeOf(device[port]) == PERIPH_JPKEYBOARD;
 		for (size_t i = 0; i < sizeof(keys) / sizeof(*keys); i++) {
-			if (state_cb(port, RETRO_DEVICE_KEYBOARD, 0, keys[i].key)) {
+			if ((!jp || !numpad(keys[i].code)) && state_cb(port, RETRO_DEVICE_KEYBOARD, 0, keys[i].key)) {
 				data[keys[i].code >> 3] |= 1 << (keys[i].code & 7);
 			}
 		}
+		for (size_t i = 0; jp && i < sizeof(jpKeys) / sizeof(*jpKeys); i++) {
+			if (state_cb(port, RETRO_DEVICE_KEYBOARD, 0, jpKeys[i].key)) {
+				data[jpKeys[i].code >> 3] |= 1 << (jpKeys[i].code & 7);
+			}
+		}
 		break;
+	}
 	default:
 		break;
 	}

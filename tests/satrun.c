@@ -310,11 +310,11 @@ static uint16_t padAt(int i)
 	return pad;
 }
 
-// SATRUN_DEV=player:type,... (pad, 3dpad, mouse, wheel, mission, dmission, gun, keyboard, none) and
+// SATRUN_DEV=player:type,... (pad, 3dpad, mouse, wheel, mission, dmission, gun, keyboard, jpkeyboard, none) and
 // SATRUN_TAP=1, 2 or 12 (multitaps on those ports) set the controllers up.
 static void devicesSetUp(void)
 {
-	static const char* const names[] = { "none", "pad", "3dpad", "mouse", "wheel", "mission", "dmission", "gun", "keyboard" };
+	static const char* const names[] = { "none", "pad", "3dpad", "mouse", "wheel", "mission", "dmission", "gun", "keyboard", "jpkeyboard" };
 	const char* tap = getenv("SATRUN_TAP");
 	SMPC_SetMultitap(0, tap && strchr(tap, '1'));
 	SMPC_SetMultitap(1, tap && strchr(tap, '2'));

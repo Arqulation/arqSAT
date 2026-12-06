@@ -18,6 +18,7 @@ enum PeriphType {
 	PERIPH_DMISSION,
 	PERIPH_GUN,
 	PERIPH_KEYBOARD,
+	PERIPH_JPKEYBOARD,
 };
 
 // A controller's input for the frame, laid out as Mednafen's input data for it (little-endian):
@@ -31,6 +32,7 @@ enum PeriphType {
 //             and throttle (0-65535); the dual's left stick's three follow.
 //   GUN:      s16 X (0-21472 across the picture), s16 Y (lines), u8: trigger, Start, offscreen shot.
 //   KEYBOARD: 144 bits, one per Saturn scancode (Mednafen's US 101-key layout), set when held.
+//   JPKEYBOARD: the same, with the Japanese keyboard's keys.
 enum { PERIPH_DATA = 32 };
 
 // The players in order: the first SMPC port's (six behind a multitap, else one), then the second's.

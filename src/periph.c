@@ -55,8 +55,8 @@ struct Periph {
 	uint64_t phys[4], processed[4];
 	uint8_t lock, lock_pend;
 	uint16_t simbutt, simbutt_pend;
-	int16_t rep_sc;
-	int32_t rep_dcnt;
+	int16_t rep_sc, rep_sc_pend;
+	int32_t rep_dcnt, rep_dcnt_pend;
 	uint16_t mkbrk_pend;
 };
 
@@ -127,6 +127,7 @@ static void Power(struct Periph* d)
 		d->state |= 0x40;
 		break;
 	case PERIPH_KEYBOARD:
+	case PERIPH_JPKEYBOARD:
 		d->phase = -1;
 		d->tl = true;
 		d->data_out = 0x01;
@@ -139,8 +140,10 @@ static void Power(struct Periph* d)
 		d->fifo_rdp = 0;
 		d->fifo_wrp = 0;
 		d->fifo_cnt = 0;
-		d->rep_sc = -1;
+		d->rep_sc = d->type == PERIPH_JPKEYBOARD ? 0 : -1;
 		d->rep_dcnt = 0;
+		d->rep_sc_pend = 0;
+		d->rep_dcnt_pend = 0;
 		break;
 	}
 }
@@ -235,6 +238,27 @@ static void UpdateInput(struct Periph* d, const uint8_t* data, int32_t time_elap
 		d->prev_ossb = cur_ossb;
 		break;
 	}
+	case PERIPH_JPKEYBOARD:
+		d->phys[0] = le64(&data[0x00]);
+		d->phys[1] = le64(&data[0x08]);
+		d->phys[2] = le16(&data[0x10]);
+		d->phys[3] = 0;
+		for (unsigned i = 0; i < 4; i++) {
+			uint64_t tmp = d->phys[i] ^ d->processed[i];
+			while (tmp) {
+				const unsigned bp = 63 ^ __builtin_clzll(tmp);
+				const uint64_t mask = (uint64_t) 1 << bp;
+				if (d->fifo_cnt >= KB_FIFO) {
+					return;
+				}
+				d->fifo[d->fifo_wrp] = (d->phys[i] & mask ? 0x800 : 0x100) | ((i << 6) + bp);
+				d->fifo_wrp = (d->fifo_wrp + 1) % KB_FIFO;
+				d->fifo_cnt++;
+				d->processed[i] = (d->processed[i] & ~mask) | (d->phys[i] & mask);
+				tmp &= ~mask;
+			}
+		}
+		break;
 	case PERIPH_KEYBOARD: {
 		d->phys[0] = le64(&data[0x00]);
 		d->phys[1] = le64(&data[0x08]);
@@ -306,14 +330,19 @@ static void GunUpdateLight(struct Periph* d, sscpu_timestamp_t timestamp)
 	}
 }
 
+// The PS/2 adapter's (US) keyboard, or the Japanese Saturn keyboard: no numpad, Pause an ordinary key, and
+// its repeat counted in reads rather than time.
 static uint8_t KeyboardBus(struct Periph* d, uint8_t smpc_out, uint8_t smpc_out_asserted)
 {
+	const bool jp = d->type == PERIPH_JPKEYBOARD;
 	if (smpc_out & 0x40) {
 		d->phase = -1;
 		d->tl = true;
 		d->data_out = 0x01;
 	} else if (((smpc_out & 0x20) != 0) != d->tl) {
-		d->tl = !d->tl;
+		if (d->phase < 11 || !jp) {
+			d->tl = !d->tl;
+		}
 		d->phase += (d->phase < 11);
 		if (!d->phase) {
 			if (d->mkbrk_pend == (uint8_t) d->mkbrk_pend && d->fifo_cnt) {
@@ -321,6 +350,12 @@ static uint8_t KeyboardBus(struct Periph* d, uint8_t smpc_out, uint8_t smpc_out_
 				d->fifo_rdp = (d->fifo_rdp + 1) % KB_FIFO;
 				d->fifo_cnt--;
 				const unsigned p = (d->mkbrk_pend & 0x800) != 0;
+				if (jp && p) {
+					d->rep_sc_pend = d->mkbrk_pend & 0xFF;
+					d->rep_dcnt_pend = 30;
+				} else if (jp && d->rep_sc == (d->mkbrk_pend & 0xFF)) {
+					d->rep_dcnt_pend = 0;
+				}
 				uint16_t* const sp = &d->simbutt_pend;
 				const uint16_t s = d->simbutt;
 				switch (d->mkbrk_pend & 0xFF) {
@@ -338,8 +373,18 @@ static uint8_t KeyboardBus(struct Periph* d, uint8_t smpc_out, uint8_t smpc_out_
 				case 0x24: *sp = s & ~(1 << 11); *sp |= (p << 11); break;  // E
 				case 0x15: *sp = s & ~(1 << 15); *sp |= (p << 15); break;  // Q
 				case 0x7E: d->lock_pend = d->lock ^ (p ? LOCK_SCROLL : 0); break;
-				case 0x77: d->lock_pend = d->lock ^ (p ? LOCK_NUM : 0); break;
+				case 0x77:
+					if (!jp) {
+						d->lock_pend = d->lock ^ (p ? LOCK_NUM : 0);
+					}
+					break;
 				case 0x58: d->lock_pend = d->lock ^ (p ? LOCK_CAPS : 0); break;
+				}
+			} else if (jp && d->mkbrk_pend == (uint8_t) d->mkbrk_pend && d->rep_dcnt > 0) {
+				d->rep_dcnt_pend = d->rep_dcnt - 1;
+				if (!d->rep_dcnt_pend) {
+					d->mkbrk_pend = 0x800 | d->rep_sc;
+					d->rep_dcnt_pend = 6;
 				}
 			}
 			d->buffer[0] = 0x3;
@@ -359,6 +404,10 @@ static uint8_t KeyboardBus(struct Periph* d, uint8_t smpc_out, uint8_t smpc_out_
 			d->mkbrk_pend = (uint8_t) d->mkbrk_pend;
 			d->lock = d->lock_pend;
 			d->simbutt = d->simbutt_pend;
+			if (jp) {
+				d->rep_dcnt = d->rep_dcnt_pend;
+				d->rep_sc = d->rep_sc_pend;
+			}
 		}
 		d->data_out = d->buffer[d->phase];
 	}
@@ -567,6 +616,7 @@ static uint8_t UpdateBus(struct Periph* d, sscpu_timestamp_t timestamp, uint8_t 
 		GunUpdateLight(d, timestamp);
 		return ((smpc_out & smpc_out_asserted) | (d->state & ~smpc_out_asserted)) & 0x7C;
 	case PERIPH_KEYBOARD:
+	case PERIPH_JPKEYBOARD:
 		return KeyboardBus(d, smpc_out, smpc_out_asserted);
 	}
 }
