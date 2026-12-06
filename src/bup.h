@@ -39,6 +39,8 @@ unsigned bupBlockSize(size_t size);
 unsigned bupBlocksFor(size_t size, uint32_t datasize);
 void bupFormat(uint8_t* mem, size_t size);
 bool bupFormatted(const uint8_t* mem, size_t size);
+// Every byte 0x00, or every byte 0xFF.
+bool bupBlank(const uint8_t* mem, size_t size);
 
 // A BUP file of the save (malloc'd), or 0.
 size_t bupToFile(const struct BupFile* f, uint8_t** out);

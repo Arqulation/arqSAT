@@ -57,6 +57,7 @@ static int discs, discIndex;
 static bool trayOpen;
 static struct SatGame game;
 static int cartFlushCountdown;
+static bool backupPending;
 // The console's backup memory kept by the core, in one file for every game.
 static bool sharedSystem;
 
@@ -780,6 +781,9 @@ static void cartBackupLoad(void)
 	uint8_t* data = readFile(cartPath, &n);
 	if (data && n == size) {
 		memcpy(mem, data, size);
+		if (bupBlank(mem, size)) {
+			bupFormat(mem, size);
+		}
 	}
 	free(data);
 	CART_GetClearNVDirty();
@@ -1273,10 +1277,8 @@ bool retro_load_game(const struct retro_game_info* info)
 	if (sharedSystem) {
 		systemBackupLoad();
 	}
-	if (optionOn("arq_sat_import_saves", "On")) {
-		importSaves();
-	}
 	BackupRAM_Dirty = false;
+	backupPending = true;
 	applyVideoOptions();
 	// The picture's buffers, for the OpenGL renderer's resolution when the frontend gives a context.
 	glScale = 1;
@@ -1428,8 +1430,25 @@ static void picture(const struct SatFrame* f, int* w, int* h, bool copy)
 	}
 }
 
+// The console's backup memory once the frontend has filled it from the game's save file: a blank one
+// formatted as a new console's, then the saves to import added.
+static void backupReady(void)
+{
+	if (!sharedSystem && bupBlank(BackupRAM, sizeof(BackupRAM))) {
+		bupFormat(BackupRAM, sizeof(BackupRAM));
+		BackupRAM_Dirty = true;
+	}
+	if (optionOn("arq_sat_import_saves", "On")) {
+		importSaves();
+	}
+}
+
 void retro_run(void)
 {
+	if (backupPending) {
+		backupPending = false;
+		backupReady();
+	}
 	bool updated = false;
 	if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated) && updated) {
 		applyVideoOptions();
@@ -1521,6 +1540,7 @@ bool retro_unserialize(const void* data, size_t size)
 	if (!loaded || !satStateAction(&sm, true)) {
 		return false;
 	}
+	backupPending = false;
 	VDP1_GpuSync();
 	return true;
 }

@@ -703,6 +703,18 @@ int main(int argc, char** argv)
 	extern int satTraceBus;
 	const int traceAt = getenv("SATRUN_TRACE") ? atoi(getenv("SATRUN_TRACE")) : -1;
 	const int stateAt = getenv("SATRUN_STATE") ? atoi(getenv("SATRUN_STATE")) : 0;
+	// SATRUN_BKR=path: the console's backup memory loaded before the first frame, as a frontend loads a
+	// game's save file (as much of the file as fits).
+	if (getenv("SATRUN_BKR")) {
+		FILE* in = fopen(getenv("SATRUN_BKR"), "rb");
+		if (!in) {
+			printf("can't load %s\n", getenv("SATRUN_BKR"));
+			return 1;
+		}
+		const size_t n = fread(BackupRAM, 1, sizeof(BackupRAM), in);
+		fclose(in);
+		printf("backup memory: %zu bytes from %s\n", n, getenv("SATRUN_BKR"));
+	}
 	// SATRUN_LOAD=path: a state (the core's, as retro_serialize writes it) loaded before the first frame.
 	if (getenv("SATRUN_LOAD")) {
 		FILE* in = fopen(getenv("SATRUN_LOAD"), "rb");

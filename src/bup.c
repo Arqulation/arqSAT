@@ -59,6 +59,19 @@ bool bupFormatted(const uint8_t* mem, size_t size)
 	return formatted(mem, size);
 }
 
+bool bupBlank(const uint8_t* mem, size_t size)
+{
+	if (!size || (mem[0] != 0x00 && mem[0] != 0xFF)) {
+		return false;
+	}
+	for (size_t i = 1; i < size; i++) {
+		if (mem[i] != mem[0]) {
+			return false;
+		}
+	}
+	return true;
+}
+
 static bool saveStarts(const uint8_t* block)
 {
 	return (block[0] & 0x80) && !block[1] && !block[2] && !block[3];
