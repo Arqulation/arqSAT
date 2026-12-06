@@ -658,6 +658,14 @@ bool retro_load_game(const struct retro_game_info* info)
 	if (cpuScaled) {
 		VDP1_GpuSync();
 	}
+	static struct retro_memory_descriptor workRam[] = {
+		{ RETRO_MEMDESC_SYSTEM_RAM, WorkRAML, 0, 0x00200000, 0, 0, sizeof(WorkRAML), "Work RAM Low" },
+		{ RETRO_MEMDESC_SYSTEM_RAM, WorkRAMH, 0, 0x06000000, 0, 0, sizeof(WorkRAMH), "Work RAM High" },
+	};
+	struct retro_memory_map map = { workRam, 2 };
+	environ_cb(RETRO_ENVIRONMENT_SET_MEMORY_MAPS, &map);
+	bool achievements = true;
+	environ_cb(RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS, &achievements);
 	loaded = true;
 	wideOn = optionOn("arq_sat_widescreen", "On");
 	cheatsApplied();
