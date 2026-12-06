@@ -34,6 +34,7 @@ enum {
 	INT_FIRST = 0x400,
 	INT_RETURN = 0x480,
 	CLOCK_STUB = 0x7F000,
+	CLOCK_WAIT = 0x7F010,
 	CLOCK_DONE = 0x7F016,
 	IDLE = 0x7F100,
 	ROM_CALL = 0x7F200,
@@ -58,6 +59,7 @@ static uint32_t SlaveStack;
 // ---- Memory, as the calling SH-2 sees it
 
 static uint32_t rd8(struct Sh2* c, uint32_t a) { return sh2JitRead8(c, a); }
+static uint32_t rd16(struct Sh2* c, uint32_t a) { return sh2JitRead16(c, a); }
 static uint32_t rd32(struct Sh2* c, uint32_t a) { return sh2JitRead32(c, a); }
 static void wr8(struct Sh2* c, uint32_t a, uint32_t v) { sh2JitWrite8(c, a, v); }
 static void wr16(struct Sh2* c, uint32_t a, uint32_t v) { sh2JitWrite16(c, a, v); }
@@ -137,7 +139,7 @@ void hleBiosRom(uint16_t* rom)
 		0x2100,  // mov.b r0, @r1
 		0xD203,  // mov.l @(comreg), r2
 		0x2230,  // mov.b r3, @r2
-		0x6010,  // 2: mov.b @r1, r0
+		0x6010,  // 2: mov.b @r1, r0 (CLOCK_WAIT)
 		0xC801,  // tst #1, r0
 		0x8BFC,  // bf 2b
 		0x0000,  // CLOCK_DONE
@@ -301,6 +303,8 @@ static uint32_t boot(struct Sh2* c)
 	c->MACH = c->MACL = c->PR = 0;
 	c->ICR = 0x0001;
 	sh2JitWrite8(c, 0xFFFFFE10, 0x80);
+	// The cache purged and on.
+	sh2JitWrite8(c, 0xFFFFFE92, 0x11);
 	c->VCRC = 0x6465;
 	c->VCRWDT = 0x6869;
 	c->IPRB = 0x0F00;
@@ -404,6 +408,16 @@ static uint32_t clockChange(struct Sh2* c)
 
 static uint32_t clockDone(struct Sh2* c)
 {
+	// SF can clear for a command the game had running, with the clock change still to come.
+	if (SMPC_ClockChanging()) {
+		return CLOCK_WAIT;
+	}
+	// A real BIOS hands back at line 56 of the first picture after the change (EXTEN's read latches VCNT).
+	rd16(c, 0x25F80002);
+	const uint32_t line = rd16(c, 0x25F8000A);
+	if (line < 56 || line >= 0x100) {
+		return CLOCK_WAIT;
+	}
 	scu(c, 0x60, 0);
 	scu(c, 0x80, 0);
 	scu(c, 0xB0, 0x1FF01FF0);

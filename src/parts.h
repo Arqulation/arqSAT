@@ -70,6 +70,8 @@ void SMPC_SetPad(unsigned port, uint16_t buttons);
 void SMPC_SetVBVS(sscpu_timestamp_t event_timestamp, bool vb_status, bool vsync_status);
 void SMPC_LineHook(sscpu_timestamp_t event_timestamp, int32_t out_line, int32_t div, int32_t coord_adj);
 void SMPC_StateAction(struct StateMem* sm, bool load);
+// A clock change written and not finished yet.
+bool SMPC_ClockChanging(void);
 
 // SCU
 enum {

@@ -287,6 +287,12 @@ void SMPC_EndFrame(struct SatFrame* frame, sscpu_timestamp_t timestamp)
 	periphEndFrame(frame, timestamp, CurrentClockDivisor == CLOCK_DIVISOR_28M);
 }
 
+bool SMPC_ClockChanging(void)
+{
+	return PendingCommand == CMD_CKCHG352 || PendingCommand == CMD_CKCHG320 || ExecutingCommand == CMD_CKCHG352 ||
+	       ExecutingCommand == CMD_CKCHG320;
+}
+
 bool smpcClock28M(void)
 {
 	return ((PendingClockDivisor > 0) ? PendingClockDivisor : CurrentClockDivisor) == CLOCK_DIVISOR_28M;
