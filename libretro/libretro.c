@@ -652,6 +652,7 @@ void retro_unload_game(void)
 	cartBackupSave();
 	SOUND_Close();
 	VDP1_Close();
+	VDP2REND_Close();
 	discClose(disc);
 	disc = NULL;
 	archiveClose(archive);

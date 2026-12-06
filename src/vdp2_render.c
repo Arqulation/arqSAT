@@ -1830,6 +1830,7 @@ static pthread_t RowThreads[ROW_THREADS_MOST];
 static int RowThreadCount;
 static atomic_uint_least32_t RowSeq;   // a line's rows are ready to take
 static atomic_int_least32_t RowNext, RowLeft, RowCount;
+static atomic_bool RowQuit;
 
 static void RowsTake(void)
 {
@@ -1855,6 +1856,9 @@ static void* RowThreadEntry(void* arg)
 	for (;;) {
 		const uint32_t seq = atomic_load_explicit(&RowSeq, memory_order_acquire);
 		if (seq == seen) {
+			if (atomic_load_explicit(&RowQuit, memory_order_relaxed)) {
+				return NULL;
+			}
 			if (++idle > 20000) {
 				struct timespec t = { 0, 300000 };
 				nanosleep(&t, NULL);
@@ -2991,7 +2995,7 @@ static struct {
 	bool field;
 } Job;
 static atomic_int JobState;
-static atomic_bool HelperAsleep;
+static atomic_bool HelperAsleep, HelperQuit;
 static sem_t HelperSem;
 static pthread_t HelperThread;
 static int HelperStarted;  // 1 running, -1 couldn't be
@@ -3015,6 +3019,8 @@ static void* HelperEntry(void* arg)
 			JobRun(&LineBuf[1]);
 			atomic_store_explicit(&JobState, JOB_EMPTY, memory_order_release);
 			idle = 0;
+		} else if (atomic_load_explicit(&HelperQuit, memory_order_relaxed)) {
+			return NULL;
 		} else if (++idle > 2000) {
 			atomic_store(&HelperAsleep, true);
 			if (atomic_load(&JobState) != JOB_POSTED) {
@@ -3120,6 +3126,7 @@ static sem_t WakeupSem;
 static bool DoWakeupIfNecessary;
 static bool RThreadStarted;
 static pthread_t RThread;
+static atomic_bool RThreadQuit;
 
 // Frames: the frontend's, and the two drawn into while each is shown a frame late (FrameDelay), the
 // emulation then waiting only for the one before. The emulation's: the frame its lines go to, frames
@@ -3174,6 +3181,9 @@ static void* RThreadEntry(void* data)
 		uint32_t tail;
 		unsigned spins = 0;
 		while (UNLIKELY((tail = atomic_load_explicit(&WQ_Tail, memory_order_acquire)) == WQ_ReadPos)) {
+			if (atomic_load_explicit(&RThreadQuit, memory_order_relaxed)) {
+				return NULL;
+			}
 			// (A while before it sleeps: the next line is usually close.)
 			if (!Threaded || (!DoBusyWait && ++spins > 100)) {
 				struct timespec t;
@@ -3284,6 +3294,34 @@ void VDP2REND_Init(bool IsPAL)
 		RThreadStarted = pthread_create(&RThread, NULL, RThreadEntry, NULL) == 0;
 		Threaded = Threaded && RThreadStarted;
 	}
+}
+
+// The threads ended (before the core is unloaded).
+void VDP2REND_Close(void)
+{
+	if (RThreadStarted) {
+		WaitIdle();
+		atomic_store_explicit(&RThreadQuit, true, memory_order_relaxed);
+		sem_post(&WakeupSem);
+		pthread_join(RThread, NULL);
+		atomic_store_explicit(&RThreadQuit, false, memory_order_relaxed);
+		sem_destroy(&WakeupSem);
+		RThreadStarted = false;
+	}
+	if (HelperStarted > 0) {
+		atomic_store_explicit(&HelperQuit, true, memory_order_relaxed);
+		sem_post(&HelperSem);
+		pthread_join(HelperThread, NULL);
+		atomic_store_explicit(&HelperQuit, false, memory_order_relaxed);
+		sem_destroy(&HelperSem);
+	}
+	HelperStarted = 0;
+	atomic_store_explicit(&RowQuit, true, memory_order_relaxed);
+	for (int i = 0; i < RowThreadCount; i++) {
+		pthread_join(RowThreads[i], NULL);
+	}
+	atomic_store_explicit(&RowQuit, false, memory_order_relaxed);
+	RowThreadCount = 0;
 }
 
 void VDP2REND_SetVideoParams(bool caspect, int sls, int sle, bool show_h_overscan, bool dohblend)

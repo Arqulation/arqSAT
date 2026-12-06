@@ -80,6 +80,7 @@ void VDP2REND_SetCompose(bool on);
 const struct Vdp2Compose* VDP2REND_Compose(void);
 
 void VDP2REND_Init(bool IsPAL);
+void VDP2REND_Close(void);
 // The GPU's rows of the VDP1's line taken for the line's drawing (on the emulation's thread).
 void VDP2REND_Vdp1Hi(struct VDP2Rend_LIB* lib, int line, int width);
 void VDP2REND_SetThreaded(bool on);
