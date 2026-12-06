@@ -40,6 +40,8 @@ struct VDP2Rend_LIB {
 		int32_t kx, ky;     // .16
 		uint32_t KAstAccum;
 		uint32_t DKAx;
+		// Xsp, Ysp and the coefficient address from this line to the next: for drawing between lines.
+		int32_t dXspL, dYspL, DKAst;
 	} rv[2];
 	bool vdp1_hires8;
 	bool win_ymet[2];
@@ -53,7 +55,7 @@ struct VDP2Rend_LIB {
 
 // A frame's lines left for the GPU to mix (vdp1_gl.c's vdp2GlCompose): each such line's five layer
 // lines as the mixer would read them, and the registers its mixing and its sprite pixels depend on.
-enum { COMPOSE_PARAMS = 32, COMPOSE_LINES = 256, COMPOSE_WIDTH = 704, COMPOSE_PALETTES = 32 };
+enum { COMPOSE_PARAMS = 32, COMPOSE_LINES = 256, COMPOSE_WIDTH = 704, COMPOSE_PALETTES = 32, COMPOSE_RBG_SCALE = 4 };
 struct Vdp2Compose {
 	// By output line: 0 mixed here (in the frame's pixels), 1 for the GPU.
 	uint8_t kind[COMPOSE_LINES];
@@ -73,9 +75,18 @@ struct Vdp2Compose {
 	// The color RAM as colors, each time it changed: rows of 2048, alpha the color's top bit.
 	uint32_t (*palettes)[2048];
 	int paletteRows;
+	// By output line: its rotating backgrounds drawn at a larger scale, 1 RBG0, 2 RBG1 (their params
+	// say so too); ra and rb have them as a and b would, rbgScale rows of rbgScale times the width, from
+	// row (RBG0 0 or RBG1 1 * COMPOSE_LINES + line) * COMPOSE_RBG_SCALE. NULL until a line has them.
+	uint8_t sharp[COMPOSE_LINES];
+	int rbgScale;
+	uint8_t (*ra)[COMPOSE_WIDTH * COMPOSE_RBG_SCALE][4];
+	uint8_t (*rb)[COMPOSE_WIDTH * COMPOSE_RBG_SCALE][4];
 };
 // On: lines the GPU can mix are left for it (no sprite rows are read back).
 void VDP2REND_SetCompose(bool on);
+// The rotating backgrounds drawn at a larger picture's scale (at most this) instead of widened.
+void VDP2REND_SetRotationScale(int most);
 // The frame's, once VDP2REND_EndFrame() has run.
 const struct Vdp2Compose* VDP2REND_Compose(void);
 

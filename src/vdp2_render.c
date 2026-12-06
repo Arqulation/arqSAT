@@ -1371,6 +1371,64 @@ static INLINE uint32_t ReadCoeff(const unsigned i, const uint32_t addr)
 	return coeff;
 }
 
+// The rotation parameters' coefficients for w of the console's dots, den dots drawn for each, a line
+// rfrac / 256 of the way to the next; and the parameter set each dot uses (sel) when it's by coefficient.
+static void RotCoeffs(const struct VDP2Rend_LIB* lib, struct RotVars* rv, const unsigned w, const unsigned den, const int rfrac, uint8_t* sel, uint32_t* out, uint8_t* lc)
+{
+	const uint8_t EffRPMD = ((BGON & 0x20) ? 0 : RPMD);
+	bool bank_tab[4];
+	for (unsigned i = 0; i < 4; i++) {
+		bank_tab[i] = ((RDBS_Mode >> (i << 1)) & 0x3) == RDBS_COEFF;
+	}
+	if (!(VRAM_Mode & 0x1)) {
+		bank_tab[1] = bank_tab[0];
+	}
+	if (!(VRAM_Mode & 0x2)) {
+		bank_tab[3] = bank_tab[2];
+	}
+	// With CRKTE 1, or RDBS 0x1 (COEFF) for an active bank, per-dot mode is on. A bank not set for
+	// coefficient reads reads as 0. (Mednafen's notes: RBG1 doesn't seem to change this; coefficient
+	// reads in B0/B1 with RBG1 on were unstable in tests.)
+	const uint32_t perdot_mask = (CRKTE || bank_tab[0] || bank_tab[1] || bank_tab[2] || bank_tab[3]) - 1;
+	if (CRKTE) {
+		bank_tab[0] = bank_tab[1] = bank_tab[2] = bank_tab[3] = true;
+	}
+	rv[0].use_coeff = (bool) (KTCTL[0] & 0x1);
+	rv[1].use_coeff = (bool) (KTCTL[1] & 0x1);
+	uint32_t coeff[2], start[2];
+	for (unsigned i = 0; i < 2; i++) {
+		start[i] = lib->rv[i].KAstAccum + (uint32_t) (((int64_t) lib->rv[i].DKAst * rfrac) >> 8);
+		rv[i].base_coeff = coeff[i] = ReadCoeff(i, GetCoeffAddr(i, start[i]));
+	}
+	if (!lc && !rv[0].use_coeff && !rv[1].use_coeff && EffRPMD != 2) {
+		return;
+	}
+	for (unsigned x = 0, p = 0; LIKELY(x < w); x++) {
+		for (unsigned q = 0; q < den; q++, p++) {
+			const unsigned i = ((EffRPMD == 2) ? 0 : sel[p]);
+			const int32_t between = q ? (int32_t) (((int64_t) (int32_t) lib->rv[i].DKAx * (int) (q * 256 / den)) >> 8) : 0;
+			const uint32_t addr = GetCoeffAddr(i, start[i] + (x * lib->rv[i].DKAx) + between);
+			coeff[i] &= perdot_mask;
+			if (bank_tab[addr >> 16]) {
+				coeff[i] = ReadCoeff(i, addr);
+			}
+			if (lc && (KTCTL[i] & 0x10)) {
+				lc[p] = (coeff[i] >> 24) & 0x7F;
+			}
+			if (EffRPMD == 2) {
+				uint32_t tmp = coeff[0];
+				sel[p] = tmp >> 31;
+				if ((int32_t) tmp < 0) {
+					tmp = coeff[1];
+				}
+				out[p] = tmp;
+			} else {
+				out[p] = coeff[i];
+			}
+		}
+	}
+}
+
 // Coefficient table reading can (temporarily) override kx, ky and/or Xp. With RBG1 enabled, the line
 // color screen uses rotation parameter A's coefficient table. RBG1 always uses the coefficient MSB as
 // its transparent bit, and needs RPMD == 0 (Mednafen's notes).
@@ -1418,105 +1476,77 @@ static void SetupRotVars(const struct VDP2Rend_LIB* lib, const unsigned rbg_w)
 		tfStart(&r->tf, true, 4 + i, !i && ((CHCTLB >> 9) & 1), (MPOFR >> (i << 2)) & 0x7, RotMapRegs[i]);
 	}
 
-	{
-		bool bank_tab[4];
-		for (unsigned i = 0; i < 4; i++) {
-			bank_tab[i] = ((RDBS_Mode >> (i << 1)) & 0x3) == RDBS_COEFF;
-		}
-		if (!(VRAM_Mode & 0x1)) {
-			bank_tab[1] = bank_tab[0];
-		}
-		if (!(VRAM_Mode & 0x2)) {
-			bank_tab[3] = bank_tab[2];
-		}
-		// With CRKTE 1, or RDBS 0x1 (COEFF) for an active bank, per-dot mode is on. A bank not set for
-		// coefficient reads reads as 0. (Mednafen's notes: RBG1 doesn't seem to change this; coefficient
-		// reads in B0/B1 with RBG1 on were unstable in tests.)
-		const uint32_t perdot_mask = (CRKTE || bank_tab[0] || bank_tab[1] || bank_tab[2] || bank_tab[3]) - 1;
-		if (CRKTE) {
-			bank_tab[0] = bank_tab[1] = bank_tab[2] = bank_tab[3] = true;
-		}
-		LB.rotv[0].use_coeff = (bool) (KTCTL[0] & 0x1);
-		LB.rotv[1].use_coeff = (bool) (KTCTL[1] & 0x1);
-		uint32_t coeff[2];
-		for (unsigned i = 0; i < 2; i++) {
-			LB.rotv[i].base_coeff = coeff[i] = ReadCoeff(i, GetCoeffAddr(i, lib->rv[i].KAstAccum));
-		}
-		for (unsigned x = 0; LIKELY(x < rbg_w); x++) {
-			const unsigned i = ((EffRPMD == 2) ? 0 : LB.rotabsel[x]);
-			const uint32_t addr = GetCoeffAddr(i, lib->rv[i].KAstAccum + (x * lib->rv[i].DKAx));
-			coeff[i] &= perdot_mask;
-			if (bank_tab[addr >> 16]) {
-				coeff[i] = ReadCoeff(i, addr);
-			}
-			if (KTCTL[i] & 0x10) {
-				LB.lc[x] = (coeff[i] >> 24) & 0x7F;
-			}
-			if (EffRPMD == 2) {
-				uint32_t tmp = coeff[0];
-				LB.rotabsel[x] = tmp >> 31;
-				if ((int32_t) tmp < 0) {
-					tmp = coeff[1];
-				}
-				LB.rotcoeff[x] = tmp;
-			} else {
-				LB.rotcoeff[x] = coeff[i];
-			}
-		}
-	}
+	RotCoeffs(lib, LB.rotv, rbg_w, 1, 0, LB.rotabsel, LB.rotcoeff, LB.lc);
 }
+
+// What T_DrawRBG() draws from: the rotation parameters, the parameter set each dot uses (replaced by
+// whether it's transparent through rotation), and the coefficients; den dots for each of the console's,
+// each subX and subY (1/256 of the coordinates' .10) past where the console's would be.
+struct RbgPass {
+	struct RotVars* rotv;
+	uint8_t* sel;
+	const uint32_t* coeff;
+	unsigned den;
+	int64_t subX[2][16], subY[2][16];
+};
+static _Thread_local const struct RbgPass* RbgP;
 
 // Full color formats for RBG0 and RBG1; bitmaps for RBG0 only; RBG0 can use rotation parameter A and
 // B, RBG1 only B; RBG1 shares setting bitfields with NBG0; 16 planes instead of 4; mosaic only
 // horizontal?
 static INLINE void T_DrawRBG(const bool TA_bmen, const unsigned TA_bpp, const bool TA_isrgb, const bool TA_igntp, const unsigned TA_PrioMode, const unsigned TA_CCMode, const bool rn, uint64_t* bgbuf, const unsigned w, const uint32_t pix_base_or)
 {
+	const struct RbgPass* const P = RbgP;
 	int16_t sfcode_lut[8];
 	MakeSFCodeLUT(TA_PrioMode, TA_CCMode, (rn ? 0 : 4), sfcode_lut);
 	// A cell's fetch depends only on its column, the whole Y and whether it's outside the plane.
 	uint64_t fetched[2] = { ~(uint64_t) 0, ~(uint64_t) 0 };
-	for (unsigned i = 0; LIKELY(i < w); i++) {
-		const unsigned ab = LB.rotabsel[i];
-		struct RotVars* r = &LB.rotv[ab];
-		struct TileFetcher* tf = &r->tf;
-		uint32_t Xp = r->Xp;
-		int32_t kx = r->kx;
-		int32_t ky = r->ky;
-		bool rot_tp = false;
-		if (r->use_coeff) {
-			const uint32_t coeff = (rn ? r->base_coeff : LB.rotcoeff[i]);
-			rot_tp = ((int32_t) coeff < 0);
-			const uint32_t sext = sign_x_to_s32(24, coeff);
-			switch ((KTCTL[ab] >> 2) & 0x3) {
-			case 0:
-				kx = ky = sext;
-				break;
-			case 1:
-				kx = sext;
-				break;
-			case 2:
-				ky = sext;
-				break;
-			case 3:
-				Xp = sext << 2;
-				break;
+	for (unsigned i = 0, p = 0; LIKELY(i < w); i++) {
+		for (unsigned q = 0; q < P->den; q++, p++) {
+			const unsigned ab = P->sel[p];
+			struct RotVars* r = &P->rotv[ab];
+			struct TileFetcher* tf = &r->tf;
+			uint32_t Xp = r->Xp;
+			int32_t kx = r->kx;
+			int32_t ky = r->ky;
+			bool rot_tp = false;
+			if (r->use_coeff) {
+				const uint32_t coeff = (rn ? r->base_coeff : P->coeff[p]);
+				rot_tp = ((int32_t) coeff < 0);
+				const uint32_t sext = sign_x_to_s32(24, coeff);
+				switch ((KTCTL[ab] >> 2) & 0x3) {
+				case 0:
+					kx = ky = sext;
+					break;
+				case 1:
+					kx = sext;
+					break;
+				case 2:
+					ky = sext;
+					break;
+				case 3:
+					Xp = sext << 2;
+					break;
+				}
 			}
-		}
-		const uint32_t ix = (Xp + (uint32_t) (((int64_t) kx * (int32_t) (r->Xsp + (r->dX * i))) >> 16)) >> 10;
-		const uint32_t iy = (r->Yp + (uint32_t) (((int64_t) ky * (int32_t) (r->Ysp + (r->dY * i))) >> 16)) >> 10;
-		if (TA_bmen) {
-			rot_tp |= tfFetch(tf, true, TA_bpp, TA_bmen, ix, iy);
-		} else {
-			const bool outside = (ix & tf->doxm) | (iy & tf->doym);
-			const uint64_t key = ((uint64_t) (ix >> 3) << 33) | ((uint64_t) iy << 1) | outside;
-			if (key != fetched[ab]) {
-				fetched[ab] = key;
-				tfFetch(tf, true, TA_bpp, TA_bmen, ix, iy);
+			const int64_t sx = (int64_t) (int32_t) (r->Xsp + (r->dX * i)) * 256 + P->subX[ab][q];
+			const int64_t sy = (int64_t) (int32_t) (r->Ysp + (r->dY * i)) * 256 + P->subY[ab][q];
+			const uint32_t ix = (Xp + (uint32_t) ((kx * sx) >> 24)) >> 10;
+			const uint32_t iy = (r->Yp + (uint32_t) ((ky * sy) >> 24)) >> 10;
+			if (TA_bmen) {
+				rot_tp |= tfFetch(tf, true, TA_bpp, TA_bmen, ix, iy);
+			} else {
+				const bool outside = (ix & tf->doxm) | (iy & tf->doym);
+				const uint64_t key = ((uint64_t) (ix >> 3) << 33) | ((uint64_t) iy << 1) | outside;
+				if (key != fetched[ab]) {
+					fetched[ab] = key;
+					tfFetch(tf, true, TA_bpp, TA_bmen, ix, iy);
+				}
+				rot_tp |= outside && (tf->PlaneOver & 2);
 			}
-			rot_tp |= outside && (tf->PlaneOver & 2);
+			P->sel[p] = rot_tp;
+			bgbuf[p] = MakeNBGRBGPix(tf, TA_bmen, TA_bpp, TA_isrgb, TA_igntp, TA_PrioMode, TA_CCMode, pix_base_or, sfcode_lut, ix, iy);
 		}
-		LB.rotabsel[i] = rot_tp;
-		bgbuf[i] = MakeNBGRBGPix(tf, TA_bmen, TA_bpp, TA_isrgb, TA_igntp, TA_PrioMode, TA_CCMode, pix_base_or, sfcode_lut, ix, iy);
 	}
 }
 
@@ -1560,6 +1590,115 @@ static uint8_t* HiLc;
 static int HiScale;
 static uint16_t* Vdp1Hi;
 static int Vdp1HiScale;
+
+// The rotating backgrounds (RBG0, RBG1) drawn at the larger picture's scale, between the console's dots
+// and lines, instead of widened: what the line drew them with, and each row's.
+static int RbgScaleMost = 2;
+static struct {
+	bool on;
+	bool bmen, igntp;
+	unsigned colornum, priomode, ccmode;
+	uint32_t pix_base_or;
+	uint64_t win[704];  // the windows' mask by the console's dot
+} RbgHi[2];
+static struct RotVars RbgHiRot[2];
+static uint8_t RbgHiSel[352];
+static const struct VDP2Rend_LIB* RbgHiLib;
+static unsigned RbgHiW;
+static uint64_t* RbgHiRow[2][8];
+static uint64_t* RbgHiWide[2][8];  // a row widened to the picture's scale when drawn at a smaller one
+static uint8_t* RbgHiSelRow[8];
+static uint32_t* RbgHiCoeffRow[8];
+
+void VDP2REND_SetRotationScale(int most)
+{
+	RbgScaleMost = most;
+}
+
+static bool RbgHiRoom(void)
+{
+	static bool tried;
+	if (!tried) {
+		tried = true;
+		bool got = true;
+		for (unsigned r = 0; r < 8; r++) {
+			for (unsigned k = 0; k < 2; k++) {
+				got &= (RbgHiRow[k][r] = calloc((size_t) 704 * 8 + 16, sizeof(uint64_t))) != NULL;
+				got &= (RbgHiWide[k][r] = calloc((size_t) 704 * 8 + 16, sizeof(uint64_t))) != NULL;
+			}
+			got &= (RbgHiSelRow[r] = calloc((size_t) 704 * 8 + 16, 1)) != NULL;
+			got &= (RbgHiCoeffRow[r] = calloc((size_t) 704 * 8 + 16, sizeof(uint32_t))) != NULL;
+		}
+		if (!got) {
+			RbgScaleMost = 1;
+		}
+	}
+	return RbgScaleMost > 1;
+}
+
+static void RbgHiKeep(const unsigned k, const bool bmen, const unsigned colornum, const bool igntp, const unsigned priomode, const unsigned ccmode, const uint32_t pix_base_or, const unsigned w)
+{
+	if (MZCTL & (k ? 0x01 : 0x10)) {
+		return;
+	}
+	RbgHi[k].on = true;
+	RbgHi[k].bmen = bmen;
+	RbgHi[k].colornum = colornum;
+	RbgHi[k].igntp = igntp;
+	RbgHi[k].priomode = priomode;
+	RbgHi[k].ccmode = ccmode;
+	RbgHi[k].pix_base_or = pix_base_or;
+	for (unsigned x = 0; x < w; x++) {
+		RbgHi[k].win[x] = ~(uint64_t) 0;
+	}
+	ApplyWin(k ? 0 : 4, RbgHi[k].win);
+}
+
+static void DrawRBGDispatch(bool bmen, unsigned colornum, bool igntp, unsigned priomode, unsigned ccmode, bool rn, uint64_t* bgbuf, unsigned w, uint32_t pix_base_or);
+
+static void RbgHiDraw(const int r, const int scale)
+{
+	const unsigned den = scale << ((HRes & 0x2) >> 1);
+	const int rfrac = r * 256 / scale;
+	const struct VDP2Rend_LIB* const lib = RbgHiLib;
+	struct RotVars rv[2];
+	memcpy(rv, RbgHiRot, sizeof(rv));
+	uint8_t* const sel = RbgHiSelRow[r];
+	for (unsigned i = 0, p = 0; i < RbgHiW; i++) {
+		for (unsigned q = 0; q < den; q++, p++) {
+			sel[p] = RbgHiSel[i];
+		}
+	}
+	RotCoeffs(lib, rv, RbgHiW, den, rfrac, sel, RbgHiCoeffRow[r], NULL);
+	struct RbgPass pass = { .rotv = rv, .sel = sel, .coeff = RbgHiCoeffRow[r], .den = den };
+	for (unsigned ab = 0; ab < 2; ab++) {
+		for (unsigned q = 0; q < den; q++) {
+			const int frac = q * 256 / den;
+			pass.subX[ab][q] = (int64_t) (int32_t) lib->rv[ab].dX * frac + (int64_t) lib->rv[ab].dXspL * rfrac;
+			pass.subY[ab][q] = (int64_t) (int32_t) lib->rv[ab].dY * frac + (int64_t) lib->rv[ab].dYspL * rfrac;
+		}
+	}
+	RbgP = &pass;
+	const unsigned wide = RbgHiW * den;
+	for (unsigned k = 0; k < 2; k++) {
+		if (!RbgHi[k].on) {
+			continue;
+		}
+		if (k) {
+			memset(sel, 1, wide);
+		}
+		uint64_t* const buf = RbgHiRow[k][r];
+		DrawRBGDispatch(RbgHi[k].bmen, RbgHi[k].colornum, RbgHi[k].igntp, RbgHi[k].priomode, RbgHi[k].ccmode, k, buf, RbgHiW, RbgHi[k].pix_base_or);
+		for (unsigned p = 0; p < wide; p++) {
+			uint64_t tmp = buf[p] & RbgHi[k].win[p / scale];
+			if (sel[p]) {
+				tmp &= ~(uint64_t) 0xFFFFFFFF;
+			}
+			buf[p] = tmp;
+		}
+	}
+	RbgP = NULL;
+}
 
 static void HiRoom(const int scale)
 {
@@ -1618,8 +1757,10 @@ const struct Vdp2Compose* VDP2REND_Compose(void)
 
 // The line's layers and registers kept for the GPU; false when it has to be mixed here (too many
 // changes of the color RAM in the frame, or line colors that differ along the line).
+static bool RbgHiCompose(unsigned out_line, int scale);
+
 static bool ComposeLine(const unsigned out_line, const unsigned vdp2_line, const unsigned w, const int32_t tvxo, const int32_t xoff, const int lineTop,
-	const bool rbgdualen, const unsigned special, const bool CCRTMD, const bool CCMD, const uint32_t back_rgb24, const uint32_t border_rgb)
+	const bool rbgdualen, const unsigned special, const bool CCRTMD, const bool CCMD, const uint32_t back_rgb24, const uint32_t border_rgb, const int lineScale)
 {
 	for (unsigned i = 1; i < w; i++) {
 		if (LB.lc[i] != LB.lc[0]) {
@@ -1637,8 +1778,11 @@ static bool ComposeLine(const unsigned out_line, const unsigned vdp2_line, const
 		}
 		PalDirty = false;
 	}
+	if ((RbgHi[0].on || RbgHi[1].on) && !RbgHiCompose(out_line, lineScale)) {
+		return false;
+	}
 	const uint64_t* const src[5] = { LB.nbg[3] + 8, LB.nbg[2] + 8, LB.nbg[1] + 8, LB.nbg[0] + 8, LB.rbg0 };
-	unsigned layersNeeded = PL.SpriteCC3Mask != 0;
+	unsigned layersNeeded = PL.SpriteCC3Mask != 0 || Comp.sharp[out_line];
 	for (unsigned i = 0; i < 8; i++) {
 		layersNeeded |= PL.SpriteCCLUT[i] != 0;
 	}
@@ -1722,7 +1866,7 @@ static bool ComposeLine(const unsigned out_line, const unsigned vdp2_line, const
 	p[2] = (float) (vdp2_line & 0xFF);
 	p[3] = (float) ((unsigned) rbgdualen | special << 1 | (unsigned) CCRTMD << 4 | (unsigned) CCMD << 5 | ((HRes & 0x2) >> 1) << 6 | ((SDCTL >> 8) & 1) << 7 |
 		(unsigned) spriteOn << 8 | ((SPCTL_Low >> 4) & 1) << 9 | ((SPCTL_Low >> 5) & 1) << 10 | ((type >> 3) & 1) << 11 | (unsigned) (type >= 2 && type <= 7) << 12 |
-		(unsigned) (PL.SpriteCC3Mask != 0) << 13);
+		(unsigned) (PL.SpriteCC3Mask != 0) << 13 | (unsigned) Comp.sharp[out_line] << 14 | (unsigned) Comp.rbgScale << 16);
 	p[4] = (float) ((unsigned) CRAMAddrOffs_Sprite << 8);
 	p[5] = (float) spix_base_or;
 	p[6] = (float) (fields[type].prShift | fields[type].prMask << 8 | fields[type].ccShift << 12 | fields[type].ccMask << 16);
@@ -1801,16 +1945,66 @@ static struct {
 	bool rbgdualen, ccrtmd, ccmd;
 	uint32_t back_rgb24;
 	const uint64_t* blursrc;
+	// Only the rotating backgrounds' rows drawn, at rbgScale, and put in the GPU's line composeLine (-1 none).
+	bool rbgOnly;
+	int rbgScale, composeLine;
 } RowJob;
+
+static void RbgHiPack(const int r)
+{
+	for (unsigned k = 0; k < 2; k++) {
+		if (!RbgHi[k].on) {
+			continue;
+		}
+		const size_t at = ((size_t) k * COMPOSE_LINES + RowJob.composeLine) * COMPOSE_RBG_SCALE + r;
+		uint8_t (*a)[4] = Comp.ra[at];
+		uint8_t (*b)[4] = Comp.rb[at];
+		const uint64_t* from = RbgHiRow[k][r];
+		for (unsigned i = 0; i < RbgHiW * (RowJob.rbgScale << ((HRes & 0x2) >> 1)); i++) {
+			const uint64_t pix = from[i];
+			const uint32_t rgb = pix >> PIX_RGB_SHIFT, low = (uint32_t) pix;
+			a[i][0] = rgb;
+			a[i][1] = rgb >> 8;
+			a[i][2] = rgb >> 16;
+			a[i][3] = low;
+			b[i][0] = low >> 8;
+			b[i][1] = low >> 16;
+			b[i][2] = low >> 24;
+			b[i][3] = 0;
+		}
+	}
+}
 
 static void MixRow(const int r)
 {
 	PLp = RowJob.in;
+	if (RowJob.rbgOnly) {
+		RbgHiDraw(r, RowJob.rbgScale);
+		if (RowJob.composeLine >= 0) {
+			RbgHiPack(r);
+		}
+		return;
+	}
 	for (unsigned k = 0; k < 6; k++) {
 		MixSrc[k] = Hi[k];
 	}
 	MixLc = HiLc;
-	const uint64_t* blursrc = RowJob.blur >= 0 ? Hi[RowJob.blur] : RowJob.blursrc;
+	for (unsigned k = 0; k < 2; k++) {
+		if (!RbgHi[k].on) {
+			continue;
+		}
+		const int rs = RowJob.rbgScale;
+		const uint64_t* from = RbgHiRow[k][r * rs / RowJob.scale];
+		if (rs != RowJob.scale) {
+			uint64_t* to = RbgHiWide[k][r];
+			for (unsigned x = 0; x < RowJob.wide; x++) {
+				to[x] = from[x * rs / RowJob.scale];
+			}
+			from = to;
+		}
+		MixSrc[k ? 3 : 4] = from;
+	}
+	const uint64_t* blursrc = RowJob.blur >= 0 ? MixSrc[RowJob.blur] : RowJob.blursrc;
 	if (RowJob.gpuSprites) {
 		SprOut = HiSpr[r];
 		MixSrc[5] = HiSpr[r];
@@ -1894,6 +2088,31 @@ static void RowsRun(const int rows)
 	RowsTake();
 	while (atomic_load_explicit(&RowLeft, memory_order_acquire) > 0) {
 	}
+}
+
+// A line's rotating backgrounds drawn at the scale for the GPU's mixing (at most COMPOSE_RBG_SCALE).
+static bool RbgHiCompose(const unsigned out_line, const int scale)
+{
+	if (!Comp.ra) {
+		Comp.ra = calloc((size_t) 2 * COMPOSE_LINES * COMPOSE_RBG_SCALE, sizeof(*Comp.ra));
+		Comp.rb = calloc((size_t) 2 * COMPOSE_LINES * COMPOSE_RBG_SCALE, sizeof(*Comp.rb));
+		if (!Comp.ra || !Comp.rb) {
+			free(Comp.ra);
+			free(Comp.rb);
+			Comp.ra = Comp.rb = NULL;
+			return false;
+		}
+	}
+	const int rs = MIN(MIN(scale, RbgScaleMost), COMPOSE_RBG_SCALE);
+	Comp.rbgScale = rs;
+	RowJob.in = PLp;
+	RowJob.rbgOnly = true;
+	RowJob.rbgScale = rs;
+	RowJob.composeLine = out_line;
+	RowsRun(rs);
+	RowJob.rbgOnly = false;
+	Comp.sharp[out_line] = RbgHi[0].on | RbgHi[1].on << 1;
+	return true;
 }
 
 // ApplyWin() for a sprite line scale times as wide.
@@ -2704,6 +2923,7 @@ static NO_INLINE void LinePaint(const uint16_t out_line, const uint16_t vdp2_lin
 	}
 	if (out_line < COMPOSE_LINES) {
 		Comp.kind[out_line] = 0;
+		Comp.sharp[out_line] = 0;
 	}
 	for (int r = 0; r < scale; r++) {
 		frame->lineWidths[out_line * scale + r] = lineWidth;
@@ -2741,9 +2961,19 @@ static NO_INLINE void LinePaint(const uint16_t out_line, const uint16_t vdp2_lin
 			memset(LB.spr, 0, sizeof(uint64_t) * w);
 		}
 
+		RbgHi[0].on = RbgHi[1].on = false;
 		if (BGON & 0x30) {
 			memset(LB.lc, PL.CurLCColor & 0x7F, rbg_w);
 			SetupRotVars(&RLib[vdp2_line], rbg_w);
+			const struct RbgPass one = { .rotv = LB.rotv, .sel = LB.rotabsel, .coeff = LB.rotcoeff, .den = 1 };
+			RbgP = &one;
+			const bool sharp = scale > 1 && RbgScaleMost > 1 && RbgHiRoom();
+			if (sharp) {
+				memcpy(RbgHiRot, LB.rotv, sizeof(RbgHiRot));
+				memcpy(RbgHiSel, LB.rotabsel, rbg_w);
+				RbgHiLib = &RLib[vdp2_line];
+				RbgHiW = rbg_w;
+			}
 			if (HRes & 0x2) {
 				for (int i = rbg_w - 1; i >= 0; i--) {
 					LB.lc[(i << 1) + 0] = LB.lc[(i << 1) + 1] = LB.lc[i];
@@ -2776,6 +3006,9 @@ static NO_INLINE void LinePaint(const uint16_t out_line, const uint16_t vdp2_lin
 				}
 				DrawRBGDispatch(bmen, colornum, igntp, priomode % 3, ccmode, 0, LB.rbg0, rbg_w, pix_base_or);
 				RBGPP(4, LB.rbg0, rbg_w);
+				if (sharp) {
+					RbgHiKeep(0, bmen, colornum, igntp, priomode % 3, ccmode, pix_base_or, w);
+				}
 			} else {
 				memset(LB.rbg0, 0, sizeof(uint64_t) * w);
 			}
@@ -2806,6 +3039,9 @@ static NO_INLINE void LinePaint(const uint16_t out_line, const uint16_t vdp2_lin
 				memset(LB.rotabsel, 1, rbg_w);
 				DrawRBGDispatch(false, colornum, igntp, priomode % 3, ccmode, 1, LB.nbg[0] + 8, rbg_w, pix_base_or);
 				RBGPP(0, LB.nbg[0] + 8, rbg_w);
+				if (sharp) {
+					RbgHiKeep(1, false, colornum, igntp, priomode % 3, ccmode, pix_base_or, w);
+				}
 			} else if (BGON & 0x20) {
 				memset(LB.nbg[0] + 8, 0, sizeof(uint64_t) * w);
 			}
@@ -2904,7 +3140,7 @@ static NO_INLINE void LinePaint(const uint16_t out_line, const uint16_t vdp2_lin
 			}
 			const bool composed = ComposeOn && !frame->interlaced && special != MIXIT_SPECIAL_GRAD && RLib[vdp2_line].vdp1_gpu && out_line < COMPOSE_LINES && w <= COMPOSE_WIDTH &&
 				ComposeLine(out_line, vdp2_line, w, tvxo, xoffCompose, (int) out_line * scale - frame->y, rbgdualen, special, CCRTMD, CCMD, back_rgb24,
-					((border_ncf >> 16) & 0xFF) | (border_ncf & 0xFF00) | ((border_ncf & 0xFF) << 16));
+					((border_ncf >> 16) & 0xFF) | (border_ncf & 0xFF00) | ((border_ncf & 0xFF) << 16), scale);
 			if (ComposeOn && !composed && RLib[vdp2_line].vdp1_gpu) {
 				atomic_fetch_add_explicit(&ComposeMissed, 1, memory_order_relaxed);
 			}
@@ -2963,7 +3199,14 @@ static NO_INLINE void LinePaint(const uint16_t out_line, const uint16_t vdp2_lin
 				RowJob.vdp2_line = vdp2_line;
 				RowJob.back_rgb24 = back_rgb24;
 				RowJob.blursrc = blursrc;
-				if (gpuSprites) {
+				if (RbgHi[0].on || RbgHi[1].on) {
+					RowJob.rbgOnly = true;
+					RowJob.rbgScale = MIN(scale, RbgScaleMost);
+					RowJob.composeLine = -1;
+					RowsRun(RowJob.rbgScale);
+					RowJob.rbgOnly = false;
+				}
+				if (gpuSprites || RbgHi[0].on || RbgHi[1].on) {
 					RowsRun(scale);
 				} else {
 					MixRow(0);

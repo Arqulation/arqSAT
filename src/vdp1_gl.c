@@ -127,7 +127,7 @@ static void clearWinners(void)
 // The VDP2's mixing on the GPU (at the end of this file).
 static struct {
 	GfxProgram* program;
-	GfxTexture *texA, *texB, *texPal, *texMix, *texParams;
+	GfxTexture *texA, *texB, *texPal, *texMix, *texParams, *texRA, *texRB;
 	float* verts;
 	bool failed;  // it couldn't be made: not tried again
 } C;
@@ -281,7 +281,7 @@ void vdp1GlShutdown(void)
 {
 	if (D) {
 		passOff();
-		GfxTexture* textures[] = { G.fb[0], G.fb[1], G.back, G.atlasTex, C.texA, C.texB, C.texPal, C.texMix, C.texParams, P.tex, T.tex };
+		GfxTexture* textures[] = { G.fb[0], G.fb[1], G.back, G.atlasTex, C.texA, C.texB, C.texPal, C.texMix, C.texParams, C.texRA, C.texRB, P.tex, T.tex };
 		for (size_t i = 0; i < sizeof textures / sizeof *textures; i++) {
 			if (textures[i]) {
 				gfxDestroyTexture(D, textures[i]);
@@ -1115,8 +1115,8 @@ bool vdp2GlCompose(const struct Vdp2Compose* c, int w, int h, GfxTexture* target
 	if (!C.program) {
 		C.failed = true;
 		C.program = gfxCreateProgram(D, &(struct GfxProgramInfo) { .vertex = GFX_CODE(compose_vert), .fragment = GFX_CODE(compose_frag),
-		                                                          .bindings = { GFX_BIND_TEXTURE, GFX_BIND_TEXTURE, GFX_BIND_TEXTURE,
-		                                                                        GFX_BIND_TEXTURE, GFX_BIND_TEXTURE, GFX_BIND_TEXTURE },
+		                                                          .bindings = { GFX_BIND_TEXTURE, GFX_BIND_TEXTURE, GFX_BIND_TEXTURE, GFX_BIND_TEXTURE,
+		                                                                        GFX_BIND_TEXTURE, GFX_BIND_TEXTURE, GFX_BIND_TEXTURE, GFX_BIND_TEXTURE },
 		                                                          .constantBytes = 12, .name = "arqSAT VDP2 mixing" });
 		C.texA = texture(COMPOSE_WIDTH, 5 * COMPOSE_LINES, GFX_FORMAT_RGBA8, GFX_TEXTURE_SAMPLED);
 		C.texB = texture(COMPOSE_WIDTH, 5 * COMPOSE_LINES, GFX_FORMAT_RGBA8, GFX_TEXTURE_SAMPLED);
@@ -1133,13 +1133,17 @@ bool vdp2GlCompose(const struct Vdp2Compose* c, int w, int h, GfxTexture* target
 	// The lines' quads (the line's row in the params texture as their third value), and which rows of the
 	// layers and palettes they need.
 	const int s = G.scale;
-	int n = 0, first = COMPOSE_LINES, last = -1, firstLayers = COMPOSE_LINES, lastLayers = -1;
+	int n = 0, first = COMPOSE_LINES, last = -1, firstLayers = COMPOSE_LINES, lastLayers = -1, firstSharp = COMPOSE_LINES, lastSharp = -1;
 	for (int line = 0; line < COMPOSE_LINES; line++) {
 		if (c->kind[line] != 1) {
 			continue;
 		}
 		first = line < first ? line : first;
 		last = line;
+		if (c->sharp[line]) {
+			firstSharp = line < firstSharp ? line : firstSharp;
+			lastSharp = line;
+		}
 		if (c->layers[line]) {
 			firstLayers = line < firstLayers ? line : firstLayers;
 			lastLayers = line;
@@ -1161,6 +1165,19 @@ bool vdp2GlCompose(const struct Vdp2Compose* c, int w, int h, GfxTexture* target
 		gfxUploadTexture(D, C.texA, 0, k * COMPOSE_LINES + firstLayers, COMPOSE_WIDTH, lastLayers - firstLayers + 1, c->a[k][firstLayers], 0);
 		gfxUploadTexture(D, C.texB, 0, k * COMPOSE_LINES + firstLayers, COMPOSE_WIDTH, lastLayers - firstLayers + 1, c->b[k][firstLayers], 0);
 	}
+	if (lastSharp >= 0 && c->ra && !C.texRA) {
+		C.texRA = texture(COMPOSE_WIDTH * COMPOSE_RBG_SCALE, 2 * COMPOSE_LINES * COMPOSE_RBG_SCALE, GFX_FORMAT_RGBA8, GFX_TEXTURE_SAMPLED);
+		C.texRB = texture(COMPOSE_WIDTH * COMPOSE_RBG_SCALE, 2 * COMPOSE_LINES * COMPOSE_RBG_SCALE, GFX_FORMAT_RGBA8, GFX_TEXTURE_SAMPLED);
+	}
+	if (lastSharp >= 0 && C.texRA && C.texRB) {
+		const size_t pitch = sizeof(c->ra[0]);
+		const int rows = (lastSharp - firstSharp + 1) * COMPOSE_RBG_SCALE;
+		for (int k = 0; k < 2; k++) {
+			const int at = (k * COMPOSE_LINES + firstSharp) * COMPOSE_RBG_SCALE;
+			gfxUploadTexture(D, C.texRA, 0, at, COMPOSE_WIDTH * c->rbgScale, rows, c->ra[at], pitch);
+			gfxUploadTexture(D, C.texRB, 0, at, COMPOSE_WIDTH * c->rbgScale, rows, c->rb[at], pitch);
+		}
+	}
 	if (c->paletteRows > 0) {
 		gfxUploadTexture(D, C.texPal, 0, 0, 2048, c->paletteRows, c->palettes, 0);
 	}
@@ -1178,8 +1195,8 @@ bool vdp2GlCompose(const struct Vdp2Compose* c, int w, int h, GfxTexture* target
 	gfxScissor(D, 0, 0, w, h);
 	static const struct GfxState state = { .stride = 3 * sizeof(float), .attributes = { { GFX_FLOAT2, 0, 0 }, { GFX_FLOAT, 1, 8 } } };
 	gfxUse(D, C.program, &state);
-	GfxTexture* const bound[6] = { C.texA, C.texB, C.texPal, G.fb[G.shown], C.texMix, C.texParams };
-	for (int b = 0; b < 6; b++) {
+	GfxTexture* const bound[8] = { C.texA, C.texB, C.texPal, G.fb[G.shown], C.texMix, C.texParams, C.texRA ? C.texRA : C.texA, C.texRB ? C.texRB : C.texB };
+	for (int b = 0; b < 8; b++) {
 		gfxBindTexture(D, b, bound[b], (struct GfxSampler) { 0 });
 	}
 	struct {

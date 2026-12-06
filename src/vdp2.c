@@ -397,6 +397,9 @@ static INLINE int32_t AddHCounter(const sscpu_timestamp_t event_timestamp, int32
 						r->ky = rp->ky;
 						r->KAstAccum = rp->KAstAccum;
 						r->DKAx = rp->DKAx;
+						r->dXspL = ((int64_t) rp->RotMatrix[0] * rp->DXst + (int64_t) rp->RotMatrix[1] * rp->DYst) >> 10;
+						r->dYspL = ((int64_t) rp->RotMatrix[3] * rp->DXst + (int64_t) rp->RotMatrix[4] * rp->DYst) >> 10;
+						r->DKAst = rp->DKAst;
 					}
 				}
 				// Always called: it has side effects.

@@ -192,7 +192,7 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		NULL, "system", CHOICES({ "English", NULL }, { "German", NULL }, { "French", NULL }, { "Spanish", NULL }, { "Italian", NULL }, { "Japanese", NULL }), "English" },
 	{ "arq_sat_renderer", "Renderer", NULL,
 		"Software draws everything on the CPU. OpenGL and Vulkan draw the sprites and polygons on the GPU too, at the "
-		"Resolution below; backgrounds keep their own. Applies when a game next starts.",
+		"Resolution below; backgrounds other than rotating ones keep their own. Applies when a game next starts.",
 		NULL, "video", CHOICES({ "Software", NULL }, { "OpenGL", NULL }, { "Vulkan", NULL }), "Software" },
 	{ "arq_sat_resolution", "Resolution", NULL, "How many times the console's resolution the OpenGL and Vulkan renderers draw the sprites and polygons at. Applies when a game next starts.",
 		NULL, "video", CHOICES({ "1x", NULL }, { "2x", NULL }, { "3x", NULL }, { "4x", NULL }, { "5x", NULL }, { "6x", NULL }, { "7x", NULL }, { "8x", NULL }), "2x" },
@@ -200,6 +200,11 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"How many times the console's resolution the software renderer draws the sprites and polygons at. Above 1x "
 		"costs much more CPU. Applies when a game next starts.",
 		NULL, "video", CHOICES({ "1x", NULL }, { "2x", NULL }, { "3x", NULL }, { "4x", NULL }), "1x" },
+	{ "arq_sat_rbg_resolution", "Rotating Background Resolution", NULL,
+		"How many times the console's resolution the rotating backgrounds (turning and zooming floors, skies and walls) "
+		"are drawn at when the picture is larger, at most the picture's. 1x enlarges them as they are; higher is sharper "
+		"but costs more CPU.",
+		NULL, "video", CHOICES({ "1x", NULL }, { "2x", NULL }, { "4x", NULL }), "2x" },
 	{ "arq_sat_widescreen", "Widescreen", NULL,
 		"On widens the view in the games arqSAT has widescreen codes for: their 3D is drawn narrower and the "
 		"picture shown at 16:9, so 2D parts look stretched. Other games stay 4:3. Applies when a game next starts.",
@@ -404,6 +409,7 @@ static void applyVideoOptions(void)
 	shownLines = MAX(first, last) - first + 1;
 	VDP2REND_SetVideoParams(true, first, MAX(first, last), !optionOn("arq_sat_h_overscan", "Crop"), optionOn("arq_sat_h_blend", "On"));
 	VDP2REND_SetFrameDelay(optionOn("arq_sat_video_delay", "1 Frame"));
+	VDP2REND_SetRotationScale(optionNumber("arq_sat_rbg_resolution", 2));
 	VDP1_SetMeshBlend(optionOn("arq_sat_mesh", "On"));
 	deinterlace = optionOn("arq_sat_deinterlace", "Bob") ? 1 : optionOn("arq_sat_deinterlace", "Blend") ? 2 : 0;
 	const unsigned turned = (unsigned) optionNumber("arq_sat_rotate", 0) / 90 & 3;

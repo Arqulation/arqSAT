@@ -6,6 +6,8 @@ layout(set = 0, binding = 1) uniform sampler2D uB;    // their priority, bits 16
 layout(set = 0, binding = 2) uniform sampler2D uPal;  // the color RAM as colors, a row each time it changed
 layout(set = 0, binding = 3) uniform usampler2D uSpr; // R16UI: the displayed frame buffer, the VDP1's words
 layout(set = 0, binding = 4) uniform sampler2D uMix;  // the lines mixed without sprites
+layout(set = 0, binding = 6) uniform sampler2D uRA;   // the rotating backgrounds at a larger scale, as uA and uB
+layout(set = 0, binding = 7) uniform sampler2D uRB;
 layout(push_constant) uniform Compose {
 	vec2 size;
 	int scale;
@@ -44,6 +46,56 @@ bool cwv(int ctrl, bool x0, bool x1, bool y0, bool y1, bool sw) {
 	bool s = (ctrl & 32) != 0 ? (sw != ((ctrl & 16) != 0)) : logic;
 	return logic ? (w0 && w1 && s) : (w0 || w1 || s);
 }
+// The sprite pixel (T_DrawSpriteData) in fl[5] and col[5]; false where there's none.
+bool spritePixel(int X, int Y, int i, int tvxo, int bits) {
+	int sx = ((X + (int(p6.x) - tvxo) * u.scale) >> ((bits >> 6) & 1));
+	int sy = int(p0.z) * u.scale + (Y - int(p6.y));
+	int src = int(texelFetch(uSpr, ivec2(sx, sy), 0).r);
+	if (src == 0) return false;
+	bool winEn = (bits & 512) != 0, type8 = (bits & 2048) != 0, winTypes = (bits & 4096) != 0;
+	int f = int(p1.y), pr = 0, cc = 0;
+	bool tp = false, sw = false;
+	ivec3 c;
+	if ((bits & 1024) != 0 && (src & 0x8000) != 0) {
+		c = ivec3((src << 3) & 0xF8, (src >> 2) & 0xF8, (src >> 7) & 0xF8);
+		f |= 1;
+		if ((bits & 8192) != 0) f |= 16;
+		if (type8) tp = (src & 255) == 0; else if (winEn && winTypes) tp = (src & 0x7FFF) == 0;
+	} else {
+		if (type8) src &= 255;
+		tp = src == 0;
+		int fields = int(p1.z), dcMask = int(p1.w);
+		int prMask = (fields >> 8) & 15, ccMask = (fields >> 16) & 15;
+		pr = (src >> (fields & 255)) & prMask;
+		cc = (src >> ((fields >> 12) & 15)) & ccMask;
+		int dc = src & dcMask;
+		bool nshad = dc == dcMask - 1;
+		bool sd = winTypes && (src & 0x8000) != 0;
+		vec4 pc = texelFetch(uPal, ivec2((int(p1.x) + dc) & 2047, int(p5.z)), 0);
+		c = ivec3(pc.rgb * 255.0 + 0.5);
+		if (pc.a > 0.5 && (bits & 8192) != 0) f |= 16;
+		if (winEn) sw = sd;
+		if (nshad) {
+			f |= 64;
+		} else if (winEn) {
+			if (winTypes) tp = (src & 0x7FFF) == 0;
+		} else if (sd) {
+			if ((src & 0x7FFF) != 0) f |= 128; else if ((bits & 128) != 0) f |= 64; else tp = true;
+		}
+	}
+	int prio = tp ? 0 : ((int(p2.x) >> (pr * 3)) & 7);
+	int ratio = ((cc < 4 ? int(p2.y) : int(p2.z)) >> ((cc & 3) * 5)) & 31;
+	f |= (prio << 11) | (ratio << 24) | (((int(p2.w) >> pr) & 1) << 4);
+	// Its window (ApplyWin).
+	int win = int(p7.w);
+	bool x0 = i >= int(p6.w) && i <= int(p7.x), x1 = i >= int(p7.y) && i <= int(p7.z);
+	bool y0 = (win & 1) != 0, y1 = (win & 2) != 0;
+	if (cwv((win >> 8) & 255, x0, x1, y0, y1, sw)) f = 0;
+	else if (cwv((win >> 16) & 255, x0, x1, y0, y1, sw)) f &= ~16;
+	fl[5] = f; col[5] = c;
+	return true;
+}
+
 void main() {
 	int X = int(vPix.x), Y = int(vPix.y);
 	int tvxo = int(p0.x), w = int(p0.y), bits = int(p0.w);
@@ -55,73 +107,40 @@ void main() {
 	// The line as mixed without sprites: the pixel as it is where there's no sprite to see.
 	vec4 base = texelFetch(uMix, ivec2(i, row), 0);
 	o = vec4(base.rgb, 1.0);
-	if ((bits & 256) == 0) return;
-	// The sprite pixel (T_DrawSpriteData).
+	if ((bits & 256) == 0 && ((bits >> 14) & 3) == 0) return;
 	fl[5] = 0; col[5] = ivec3(0); used[5] = false;
-	{
-		int sx = ((X + (int(p6.x) - tvxo) * u.scale) >> ((bits >> 6) & 1));
-		int sy = int(p0.z) * u.scale + (Y - int(p6.y));
-		int src = int(texelFetch(uSpr, ivec2(sx, sy), 0).r);
-		if (src == 0) return;
-		bool winEn = (bits & 512) != 0, type8 = (bits & 2048) != 0, winTypes = (bits & 4096) != 0;
-		int f = int(p1.y), pr = 0, cc = 0;
-		bool tp = false, sw = false;
-		ivec3 c;
-		if ((bits & 1024) != 0 && (src & 0x8000) != 0) {
-			c = ivec3((src << 3) & 0xF8, (src >> 2) & 0xF8, (src >> 7) & 0xF8);
-			f |= 1;
-			if ((bits & 8192) != 0) f |= 16;
-			if (type8) tp = (src & 255) == 0; else if (winEn && winTypes) tp = (src & 0x7FFF) == 0;
-		} else {
-			if (type8) src &= 255;
-			tp = src == 0;
-			int fields = int(p1.z), dcMask = int(p1.w);
-			int prMask = (fields >> 8) & 15, ccMask = (fields >> 16) & 15;
-			pr = (src >> (fields & 255)) & prMask;
-			cc = (src >> ((fields >> 12) & 15)) & ccMask;
-			int dc = src & dcMask;
-			bool nshad = dc == dcMask - 1;
-			bool sd = winTypes && (src & 0x8000) != 0;
-			vec4 pc = texelFetch(uPal, ivec2((int(p1.x) + dc) & 2047, int(p5.z)), 0);
-			c = ivec3(pc.rgb * 255.0 + 0.5);
-			if (pc.a > 0.5 && (bits & 8192) != 0) f |= 16;
-			if (winEn) sw = sd;
-			if (nshad) {
-				f |= 64;
-			} else if (winEn) {
-				if (winTypes) tp = (src & 0x7FFF) == 0;
-			} else if (sd) {
-				if ((src & 0x7FFF) != 0) f |= 128; else if ((bits & 128) != 0) f |= 64; else tp = true;
-			}
-		}
-		int prio = tp ? 0 : ((int(p2.x) >> (pr * 3)) & 7);
-		int ratio = ((cc < 4 ? int(p2.y) : int(p2.z)) >> ((cc & 3) * 5)) & 31;
-		f |= (prio << 11) | (ratio << 24) | (((int(p2.w) >> pr) & 1) << 4);
-		// Its window (ApplyWin).
-		int win = int(p7.w);
-		bool x0 = i >= int(p6.w) && i <= int(p7.x), x1 = i >= int(p7.y) && i <= int(p7.z);
-		bool y0 = (win & 1) != 0, y1 = (win & 2) != 0;
-		if (cwv((win >> 8) & 255, x0, x1, y0, y1, sw)) f = 0;
-		else if (cwv((win >> 16) & 255, x0, x1, y0, y1, sw)) f &= ~16;
-		fl[5] = f; col[5] = c;
-	}
-	// Where the sprite pixel can't be seen, or is all that's seen, there's no more to mix.
-	int spriteRank = ((fl[5] >> 8) & 255) + 5, top = int(base.a * 255.0 + 0.5);
-	if (spriteRank < 8) return;
+	bool sprite = (bits & 256) != 0 && spritePixel(X, Y, i, tvxo, bits);
+	// (Lines with rotating backgrounds at the larger scale are mixed whole: uMix has them at 1x.)
+	int sharp = (bits >> 14) & 3;
+	bool whole = sharp != 0;
 	int pix = fl[5]; ivec3 rgb = col[5];
-	bool whole = false;
-	if (spriteRank > (top & 63)) {
-		// (A shadow sprite on top: what's under it as mixed, halved where shadows fall.)
-		if ((pix & 64) != 0) { if (top >= 128) o = vec4(vec3(ivec3(base.rgb * 255.0 + 0.5) >> 1) / 255.0, 1.0); return; }
-		whole = (pix & 16) != 0;
-	} else {
-		if ((top & 64) == 0) return;
-		whole = true;
+	if (!whole) {
+		if (!sprite) return;
+		// Where the sprite pixel can't be seen, or is all that's seen, there's no more to mix.
+		int spriteRank = ((fl[5] >> 8) & 255) + 5, top = int(base.a * 255.0 + 0.5);
+		if (spriteRank < 8) return;
+		if (spriteRank > (top & 63)) {
+			// (A shadow sprite on top: what's under it as mixed, halved where shadows fall.)
+			if ((pix & 64) != 0) { if (top >= 128) o = vec4(vec3(ivec3(base.rgb * 255.0 + 0.5) >> 1) / 255.0, 1.0); return; }
+			whole = (pix & 16) != 0;
+		} else {
+			if ((top & 64) == 0) return;
+			whole = true;
+		}
 	}
 	if (whole) {
 	for (int k = 0; k < 5; k++) {
-		vec4 a = texelFetch(uA, ivec2(i, k * 256 + row), 0);
-		vec4 b = texelFetch(uB, ivec2(i, k * 256 + row), 0);
+		int hk = k == 4 ? 0 : k == 3 ? 1 : 2;
+		vec4 a, b;
+		if (((sharp >> hk) & 1) != 0) {
+			int rs = (bits >> 16) & 7;
+			ivec2 at = ivec2((X + (int(p6.x) - tvxo) * u.scale) * rs / u.scale, (hk * 256 + row) * 4 + (Y - int(p6.y)) * rs / u.scale);
+			a = texelFetch(uRA, at, 0);
+			b = texelFetch(uRB, at, 0);
+		} else {
+			a = texelFetch(uA, ivec2(i, k * 256 + row), 0);
+			b = texelFetch(uB, ivec2(i, k * 256 + row), 0);
+		}
 		col[k] = ivec3(a.rgb * 255.0 + 0.5);
 		fl[k] = int(a.a * 255.0 + 0.5) | (int(b.r * 255.0 + 0.5) << 8) | (int(b.g * 255.0 + 0.5) << 16) | (int(b.b * 255.0 + 0.5) << 24);
 		if (dual && k < 3) { fl[k] = 0; col[k] = ivec3(0); }

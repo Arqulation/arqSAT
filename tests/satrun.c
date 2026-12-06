@@ -593,6 +593,10 @@ int main(int argc, char** argv)
 			VDP2REND_SetCompose(getenv("SATRUN_GPUMIX") && atoi(getenv("SATRUN_GPUMIX")));
 		}
 	}
+	// SATRUN_RBGSCALE=n: the rotating backgrounds drawn at most at n times the resolution in a larger picture.
+	if (getenv("SATRUN_RBGSCALE")) {
+		VDP2REND_SetRotationScale(atoi(getenv("SATRUN_RBGSCALE")));
+	}
 	// SATRUN_MESH=1: meshes drawn half-transparent.
 	VDP1_SetMeshBlend(getenv("SATRUN_MESH") && atoi(getenv("SATRUN_MESH")));
 	const int timeFrom = getenv("SATRUN_FROM") ? atoi(getenv("SATRUN_FROM")) : 0;
