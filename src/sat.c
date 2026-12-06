@@ -60,6 +60,8 @@ static uint16_t fmap_dummy[(1u << SH7095_EXT_MAP_GRAN_BITS) / sizeof(uint16_t)];
 
 #define CheckEventsByMemTS satCheckEventsByMemTS
 
+int satTraceBus;
+
 // Nothing is added to SH7095_mem_timestamp when dmaHax is set.
 void satBusCs0(uint32_t A, uint32_t* DB, unsigned size, bool IsWrite, bool BurstHax, int32_t* SH2DMAHax)
 {
@@ -169,6 +171,9 @@ void satBusCs0(uint32_t A, uint32_t* DB, unsigned size, bool IsWrite, bool Burst
 		}
 		if (IsWrite && size != 1) {
 			const unsigned c = ((A >> 23) & 1) ^ 1;
+			if (UNLIKELY(satTraceBus)) {
+				fprintf(stderr, "FTI %u pc %08x %08x\n", c, CPU[0].PC, CPU[1].PC);
+			}
 			sh2SetFTI(&CPU[c], true);
 			sh2SetFTI(&CPU[c], false);
 		}
@@ -187,8 +192,6 @@ void satBusCs0(uint32_t A, uint32_t* DB, unsigned size, bool IsWrite, bool Burst
 	}
 }
 
-int satTraceBus;
-
 void satBusCs12(uint32_t A, uint32_t* DB, unsigned size, bool IsWrite, bool BurstHax, int32_t* SH2DMAHax)
 {
 	(void) BurstHax;
@@ -198,7 +201,7 @@ void satBusCs12(uint32_t A, uint32_t* DB, unsigned size, bool IsWrite, bool Burs
 	}
 	SCU_FromSH2_BusRW_DB(A, DB, size, IsWrite, SH2DMAHax);
 	if (UNLIKELY(satTraceBus)) {
-		fprintf(stderr, "%c%u %08x %08x pc %08x\n", IsWrite ? 'W' : 'R', size, A, *DB, CPU[0].PC);
+		fprintf(stderr, "%c%u %08x %08x pc %08x %08x\n", IsWrite ? 'W' : 'R', size, A, *DB, CPU[0].PC, CPU[1].PC);
 	}
 }
 
