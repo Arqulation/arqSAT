@@ -121,6 +121,7 @@ void VDP1_GpuSync(void);
 bool VDP1_GetLineHi(int line, int width, int* scale, uint16_t* rows);
 // Whether the GPU is drawing the frame buffer mode that's on.
 bool VDP1_GpuDraws(void);
+void VDP1_SetMeshBlend(bool on);
 
 // VDP2
 uint32_t VDP2_Write8_DB(uint32_t A, uint16_t DB);

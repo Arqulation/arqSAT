@@ -68,5 +68,13 @@ void main() {
 			pix = ((pix & 0x7BDE) >> 1) | (pix & 0x8000);
 		}
 	}
+	if ((flags & 256) != 0) {
+		int bg = int(texelFetch(back, ivec2(gl_FragCoord.xy), 0).r);
+		if ((flags & 32) == 0 && (pix & bg & 0x8000) != 0) {
+			pix = ((pix + bg) - ((pix ^ bg) & 0x8421)) >> 1;
+		} else if (((n.x ^ n.y) & 1) != 0) {
+			discard;
+		}
+	}
 	o = uint(pix & 0xFFFF);
 }

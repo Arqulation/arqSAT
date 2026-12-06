@@ -24,7 +24,8 @@
 
 enum { FB_W = 512, FB_H = 256, ATLAS_W = 2048, ATLAS_H = 1024, GRID_MOST = 16, VERTS_MOST = 24576, KEPT = 4096 };
 // vdp1.frag's flags.
-enum { F_TEXTURED = 1, F_MESH = 2, F_GOURAUD = 4, F_HALF_FG = 8, F_HALF_BG = 16, F_MSB_ON = 32, F_CLIP_IN = 64, F_CLIP_OUT = 128 };
+enum { F_TEXTURED = 1, F_MESH = 2, F_GOURAUD = 4, F_HALF_FG = 8, F_HALF_BG = 16, F_MSB_ON = 32, F_CLIP_IN = 64, F_CLIP_OUT = 128, F_MESH_BLEND = 256 };
+static bool MeshBlend;
 
 // The device everything here draws with (NULL: none).
 static GfxDevice* D;
@@ -84,7 +85,7 @@ static struct {
 	uint32_t *lineWords, *commandWords;
 	// Each command's first pixel (and the batch's end after the last), and whether it reads the frame buffer.
 	uint32_t* first;
-	bool* reads;
+	uint8_t* reads;  // 1 the command reads the frame buffer, 2 and needs it as it was before the command
 	// The pixels of the lines vdp1.c made itself, two words each, written into the list after the dispatch.
 	uint32_t* madeWords;
 	uint32_t madeCount, madeRoom;
@@ -618,7 +619,7 @@ void vdp1GlDraw(int which, const struct Vdp1GlQuad* q)
 	const uint16_t mode = q->mode;
 	int flags = 0;
 	if (q->w > 0 && q->h > 0) flags |= F_TEXTURED;
-	if (mode & 0x100) flags |= F_MESH;
+	if (mode & 0x100) flags |= MeshBlend ? F_MESH_BLEND : F_MESH;
 	if (mode & 0x8000) {
 		flags |= F_MSB_ON;
 	} else {
@@ -685,7 +686,7 @@ void vdp1GlDraw(int which, const struct Vdp1GlQuad* q)
 		return;
 	}
 
-	const bool backdrop = flags & (F_HALF_BG | F_MSB_ON);
+	const bool backdrop = flags & (F_HALF_BG | F_MSB_ON | F_MESH_BLEND);
 	int grid = 1;
 	if (!flat && !q->line && ((flags & F_TEXTURED) || (flags & F_GOURAUD))) {
 		const float span = (maxX - minX) > (maxY - minY) ? (maxX - minX) : (maxY - minY);
@@ -876,6 +877,14 @@ static void cpuTriangle(uint16_t* fb, const float* a, const float* b, const floa
 					pix = ((pix & 0x7BDE) >> 1) | (pix & 0x8000);
 				}
 			}
+			if (flags & F_MESH_BLEND) {
+				const int bg = back[x];
+				if (!(flags & F_MSB_ON) && (pix & bg & 0x8000)) {
+					pix = ((pix + bg) - ((pix ^ bg) & 0x8421)) >> 1;
+				} else if ((nx ^ ny) & 1) {
+					continue;
+				}
+			}
 			row[x] = (uint16_t) pix;
 		}
 	}
@@ -897,6 +906,12 @@ bool vdp1GlExact(void)
 	return G.on && X.on && !X.off;
 }
 
+void vdp1GlSetMeshBlend(bool on)
+{
+	flush();
+	MeshBlend = on;
+}
+
 void vdp1GlSetExact(bool on)
 {
 	flush();
@@ -912,8 +927,8 @@ void vdp1GlDrawLines(int which, const struct Vdp1GlQuad* q, const struct Vdp1GlL
 		flush();
 	}
 	const uint16_t mode = q->mode;
-	const bool reads = (mode & 0x8000) || (mode & 1);
-	if (X.lines && (which != X.which || (X.resolve && reads != X.batchReads))) {
+	const uint8_t reads = (MeshBlend && (mode & 0x100)) ? 2 : (mode & 0x8000) || (mode & 1);
+	if (X.lines && (which != X.which || (X.resolve && (reads != 0) != X.batchReads))) {
 		flushLines();
 	}
 	const bool aa = !q->line, textured = q->w > 0 && q->h > 0;
@@ -925,7 +940,7 @@ void vdp1GlDrawLines(int which, const struct Vdp1GlQuad* q, const struct Vdp1GlL
 	const uint32_t words[8] = { mode | (uint32_t) q->color << 16,
 		                        (uint32_t) ax | (uint32_t) ay << 16,
 		                        (uint32_t) q->sysClipX | (uint32_t) q->sysClipY << 16,
-		                        (aa ? 1u : 0u) | (textured ? 2u : 0u) | (q->eos ? 4u : 0u),
+		                        (aa ? 1u : 0u) | (textured ? 2u : 0u) | (q->eos ? 4u : 0u) | (MeshBlend ? 8u : 0u),
 		                        (uint32_t) q->userClip[0] | (uint32_t) q->userClip[1] << 16,
 		                        (uint32_t) q->userClip[2] | (uint32_t) q->userClip[3] << 16,
 		                        0,
@@ -941,7 +956,7 @@ void vdp1GlDrawLines(int which, const struct Vdp1GlQuad* q, const struct Vdp1GlL
 		}
 		if (c < 0) {
 			if (!X.commands) {
-				X.batchReads = reads;
+				X.batchReads = reads != 0;
 			}
 			c = X.commands++;
 			memcpy(X.commandWords + (size_t) c * 8, words, sizeof words);
@@ -1062,21 +1077,22 @@ static void flushLines(void)
 		gfxDraw(D, 3, 0);
 	}
 	for (int c = 0; !resolve && c < commands;) {
-		const bool reads = X.reads[c];
+		const uint8_t reads = X.reads[c];
+		const bool fetch = reads == 1 && X.fetching;
 		int e = c + 1;
-		while (e < commands && X.reads[e] == reads && (!reads || X.fetching)) {
+		while (e < commands && X.reads[e] == reads && (!reads || fetch)) {
 			e++;
 		}
 		if (X.first[e] > X.first[c]) {
-			if (reads && !X.fetching) {
+			if (reads && !fetch) {
 				passOff();
 				gfxCopyTexture(D, G.back, 0, 0, G.fb[which], 0, 0, FB_W, FB_H);
 			}
 			passOn(which);
 			struct GfxState state = pointsState;
-			state.specs[0] = reads;
-			gfxUse(D, reads && X.fetching ? X.fetching : X.points, &state);
-			if (!(reads && X.fetching)) {
+			state.specs[0] = reads != 0;
+			gfxUse(D, fetch ? X.fetching : X.points, &state);
+			if (!fetch) {
 				gfxBindTexture(D, 0, G.back, (struct GfxSampler) { 0 });
 			}
 			gfxBindVertices(D, (GfxRef) { X.pixels, (size_t) X.first[c] * 8 });

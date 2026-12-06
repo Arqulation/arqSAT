@@ -135,6 +135,12 @@ static uint8_t EDSR;
 
 static uint16_t* FBDrawWhichPtr;
 static bool FBDrawWhich;
+// With MeshBlend: the command drawing (counted), and at each pixel of the frame buffer the last command
+// that blended a mesh there and the pixel as it was before that command.
+static bool MeshBlend;
+static uint32_t MeshCommand;
+static uint32_t MeshStamp[256 * 512];
+static uint16_t MeshUnder[256 * 512];
 
 static bool DrawingActive;
 static uint32_t CurCommandAddr;
@@ -373,7 +379,7 @@ static INLINE int32_t PlotPixel(const bool die, const unsigned bpp8, const bool 
 		fbyptr = &FBDrawWhichPtr[(y & 0xFF) << 9];
 	}
 
-	if (MeshEn) {
+	if (MeshEn && (bpp8 || !MeshBlend)) {
 		transparent |= (x ^ y) & 1;
 	}
 
@@ -436,12 +442,33 @@ static INLINE int32_t PlotPixel(const bool die, const unsigned bpp8, const bool 
 				}
 			}
 		}
+		if (MeshEn && MeshBlend) {
+			const size_t at = p - FBDrawWhichPtr;
+			if (MeshStamp[at] != MeshCommand) {
+				MeshStamp[at] = MeshCommand;
+				MeshUnder[at] = *p;
+			}
+			const uint16_t bg = MeshUnder[at];
+			if (!MSBOn && (pix & bg & 0x8000)) {
+				pix = ((pix + bg) - ((pix ^ bg) & 0x8421)) >> 1;
+			} else {
+				transparent |= (x ^ y) & 1;
+			}
+		}
 		if (!transparent) {
 			*p = pix;
 		}
 		ret++;
 	}
 	return ret;
+}
+
+// On: a mesh is drawn whole, half-transparent over the RGB sprite pixels under it (meshed as before over
+// anything else).
+void VDP1_SetMeshBlend(bool on)
+{
+	MeshBlend = on;
+	vdp1GlSetMeshBlend(on);
 }
 
 // Not sure of this overhead's exact nature, probably frame buffer and VRAM refresh and something
@@ -971,7 +998,8 @@ static bool GpuMakePixel(const uint32_t pxy, const uint16_t mode, bool* drawn_ac
 		}
 	}
 	const uint32_t px = pxy & 0xFFFF, py = pxy >> 16;
-	if (!transparent && !clipped && !(MeshEn && ((px ^ py) & 1))) {
+	const bool meshed = MeshEn && ((px ^ py) & 1), blend = MeshEn && MeshBlend;
+	if (!transparent && !clipped && (!meshed || blend)) {
 		if (GpuMadeCount == GpuMadeRoom) {
 			const uint32_t room = GpuMadeRoom ? GpuMadeRoom * 2 : 4096;
 			uint32_t* more = realloc(GpuMade, (size_t) room * 2 * sizeof *GpuMade);
@@ -982,7 +1010,7 @@ static bool GpuMakePixel(const uint32_t pxy, const uint16_t mode, bool* drawn_ac
 			GpuMadeRoom = room;
 		}
 		const unsigned cc = (mode & 0x8000) ? 8 : (mode & 7);
-		const uint32_t modes = ((cc & 2) ? 1 : 0) | ((cc & 1) ? 2 : 0) | (cc == 8 ? 4 : 0) | ((cc & 4) ? 8 : 0);
+		const uint32_t modes = ((cc & 2) ? 1 : 0) | ((cc & 1) ? 2 : 0) | (cc == 8 ? 4 : 0) | ((cc & 4) ? 8 : 0) | (blend ? 16 : 0) | (meshed ? 32 : 0);
 		GpuMade[GpuMadeCount * 2] = (px & 0x1FF) | ((py & 0xFF) << 9) | (modes << 24);
 		uint16_t word = (cc & 4) ? GouraudApply(g, pix) : pix;
 		// (Half-luminance: the foreground halved, with no background read.)
@@ -1686,6 +1714,7 @@ static void V1Draw(const uint16_t* cmd)
 {
 	const unsigned t = cmd[0] & 0xF;
 	V1Replay = true;
+	MeshCommand++;
 	command_table[t](cmd);
 	if (!(cmd[0] & 0x8)) {
 		while (resume_table[t & 0x7](cmd)) {
@@ -2022,6 +2051,7 @@ static INLINE void DoDrawing(void)
 					VDP1_EAT_CLOCKS(V1Estimate(CommandData));
 					VDP1_EAT_CLOCKS(V1DrawCycles);
 				} else {
+					MeshCommand++;
 					VDP1_EAT_CLOCKS(command_table[CommandData[0] & 0xF](CommandData));
 					if (!(CommandData[0] & 0x8)) {
 						for (;;) {

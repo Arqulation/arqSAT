@@ -34,6 +34,11 @@ static bool loaded;
 static bool pal;
 // 4/3 when the game's widescreen codes are on (the picture shown at 16:9), else 1.
 static float wide = 1;
+static unsigned rotation;
+// The picture's lines (in fields), from the options.
+static int shownLines = 240;
+// 0 weave, 1 bob, 2 blend.
+static int deinterlace;
 static bool wideOn;
 static void cheatsApplied(void);
 static char gamePath[4096];
@@ -79,14 +84,21 @@ void retro_get_system_info(struct retro_system_info* info)
 	info->block_extract = true;
 }
 
+// As Beetle Saturn shows it: 352 dots over 6/7 of a 4:3 screen's width, for a picture lines high (in
+// fields), on its side when it's turned.
+static float aspect(int lines)
+{
+	const float a = 352.0f / (pal ? 256.0f : 240.0f) * 6.0f / 7.0f * wide * (pal ? 288.0f : 240.0f) / lines;
+	return (rotation & 1) ? 1.0f / a : a;
+}
+
 void retro_get_system_av_info(struct retro_system_av_info* info)
 {
 	info->geometry.base_width = 330;
 	info->geometry.base_height = pal ? 288 : 240;
 	info->geometry.max_width = 704 * glScale;
 	info->geometry.max_height = 576 * glScale;
-	// As Beetle Saturn shows it: 352 dots over 6/7 of a 4:3 screen's width.
-	info->geometry.aspect_ratio = 352.0f / (pal ? 256.0f : 240.0f) * 6.0f / 7.0f * wide;
+	info->geometry.aspect_ratio = aspect(shownLines);
 	// Mednafen's frame rates (Beetle Saturn's notes explain the NTSC one).
 	info->timing.fps = pal ? 49.92012779552716 : 59.82650314089141;
 	info->timing.sample_rate = 44100;
@@ -174,7 +186,7 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"Resolution below; backgrounds keep their own. Applies when a game next starts.",
 		NULL, "video", CHOICES({ "Software", NULL }, { "OpenGL", NULL }, { "Vulkan", NULL }), "Software" },
 	{ "arq_sat_resolution", "Resolution", NULL, "How many times the console's resolution the OpenGL and Vulkan renderers draw the sprites and polygons at. Applies when a game next starts.",
-		NULL, "video", CHOICES({ "1x", NULL }, { "2x", NULL }, { "3x", NULL }, { "4x", NULL }), "2x" },
+		NULL, "video", CHOICES({ "1x", NULL }, { "2x", NULL }, { "3x", NULL }, { "4x", NULL }, { "5x", NULL }, { "6x", NULL }, { "7x", NULL }, { "8x", NULL }), "2x" },
 	{ "arq_sat_soft_resolution", "Software Resolution", NULL,
 		"How many times the console's resolution the software renderer draws the sprites and polygons at. Above 1x "
 		"costs much more CPU. Applies when a game next starts.",
@@ -187,6 +199,20 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		NULL, "video", CHOICES({ "Show", NULL }, { "Crop", NULL }), "Show" },
 	{ "arq_sat_h_blend", "Horizontal Blend", NULL, "Softens dithering by blending neighbouring pixels.",
 		NULL, "video", CHOICES({ "Off", NULL }, { "On", NULL }), "Off" },
+	{ "arq_sat_deinterlace", "Deinterlacing", NULL,
+		"For interlaced high-resolution pictures. Weave shows both fields together, sharp but combed where things "
+		"move; Bob shows the latest field with its lines doubled; Blend mixes the two fields.",
+		NULL, "video", CHOICES({ "Weave", NULL }, { "Bob", NULL }, { "Blend", NULL }), "Weave" },
+	{ "arq_sat_first_line", "First Line (NTSC)", NULL, "The top line shown of a 60 Hz picture.", NULL, "video", { { NULL, NULL } }, "0" },
+	{ "arq_sat_last_line", "Last Line (NTSC)", NULL, "The bottom line shown of a 60 Hz picture.", NULL, "video", { { NULL, NULL } }, "239" },
+	{ "arq_sat_first_line_pal", "First Line (PAL)", NULL, "The top line shown of a 50 Hz picture.", NULL, "video", { { NULL, NULL } }, "0" },
+	{ "arq_sat_last_line_pal", "Last Line (PAL)", NULL, "The bottom line shown of a 50 Hz picture.", NULL, "video", { { NULL, NULL } }, "287" },
+	{ "arq_sat_mesh", "Transparent Meshes", NULL,
+		"On draws meshed sprites and polygons (often shadows and see-through parts) half-transparent instead of as a "
+		"checkerboard where they're over other sprites or polygons. Over backgrounds they stay a checkerboard.",
+		NULL, "video", CHOICES({ "Off", NULL }, { "On", NULL }), "Off" },
+	{ "arq_sat_rotate", "Screen Rotation", NULL, "Turns the picture, for games that can be played on a screen stood on its side.",
+		NULL, "video", { { "0", "Off" }, { "90", "90°" }, { "180", "180°" }, { "270", "270°" }, { NULL, NULL } }, "0" },
 	{ "arq_sat_video_delay", "Video Delay", NULL,
 		"1 Frame shows each picture a frame later, so the CPU doesn't wait for the backgrounds to finish drawing: "
 		"faster where they're heavy, at a frame more lag. Software renderer only.",
@@ -213,9 +239,30 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 };
 static struct retro_core_options_v2 options = { categories, optionDefinitions };
 
+// A line option's choices: from to to.
+static void lineChoices(const char* key, int from, int to)
+{
+	static char numbers[288][4];
+	for (int n = from; n <= to; n++) {
+		snprintf(numbers[n], sizeof(numbers[n]), "%d", n);
+	}
+	for (struct retro_core_option_v2_definition* d = optionDefinitions; d->key; d++) {
+		if (!strcmp(d->key, key)) {
+			for (int n = from; n <= to; n++) {
+				d->values[n - from] = (struct retro_core_option_value) { numbers[n], NULL };
+			}
+			d->values[to - from + 1] = (struct retro_core_option_value) { NULL, NULL };
+		}
+	}
+}
+
 void retro_set_environment(retro_environment_t cb)
 {
 	environ_cb = cb;
+	lineChoices("arq_sat_first_line", 0, 40);
+	lineChoices("arq_sat_last_line", 210, 239);
+	lineChoices("arq_sat_first_line_pal", 0, 60);
+	lineChoices("arq_sat_last_line_pal", 230, 287);
 	static struct retro_log_callback logging;
 	log_cb = cb(RETRO_ENVIRONMENT_GET_LOG_INTERFACE, &logging) ? logging.log : logNone;
 	bool noGame = false;
@@ -317,10 +364,27 @@ static void applyInputOptions(void)
 	satMidFrameInput = optionOn("arq_sat_midframe_input", "On") ? readAgain : NULL;
 }
 
+static int optionNumber(const char* key, int otherwise)
+{
+	const char* v = option(key);
+	return v ? atoi(v) : otherwise;
+}
+
 static void applyVideoOptions(void)
 {
-	VDP2REND_SetVideoParams(true, 0, pal ? 287 : 239, !optionOn("arq_sat_h_overscan", "Crop"), optionOn("arq_sat_h_blend", "On"));
+	const int first = optionNumber(pal ? "arq_sat_first_line_pal" : "arq_sat_first_line", 0);
+	const int last = optionNumber(pal ? "arq_sat_last_line_pal" : "arq_sat_last_line", pal ? 287 : 239);
+	shownLines = MAX(first, last) - first + 1;
+	VDP2REND_SetVideoParams(true, first, MAX(first, last), !optionOn("arq_sat_h_overscan", "Crop"), optionOn("arq_sat_h_blend", "On"));
 	VDP2REND_SetFrameDelay(optionOn("arq_sat_video_delay", "1 Frame"));
+	VDP1_SetMeshBlend(optionOn("arq_sat_mesh", "On"));
+	deinterlace = optionOn("arq_sat_deinterlace", "Bob") ? 1 : optionOn("arq_sat_deinterlace", "Blend") ? 2 : 0;
+	const unsigned turned = (unsigned) optionNumber("arq_sat_rotate", 0) / 90 & 3;
+	if (turned != rotation) {
+		rotation = turned;
+		environ_cb(RETRO_ENVIRONMENT_SET_ROTATION, &rotation);
+		lastW = lastH = 0;
+	}
 }
 
 // The cartridge's backup memory to and from <saves>/<game>.bcr.
@@ -658,7 +722,7 @@ bool retro_load_game(const struct retro_game_info* info)
 	if (optionOn("arq_sat_renderer", "OpenGL") || optionOn("arq_sat_renderer", "Vulkan")) {
 		const char* r = option("arq_sat_resolution");
 		glScale = r ? atoi(r) : 2;
-		glScale = glScale < 1 ? 1 : glScale > 4 ? 4 : glScale;
+		glScale = glScale < 1 ? 1 : glScale > 8 ? 8 : glScale;
 		const bool got = optionOn("arq_sat_renderer", "Vulkan") && askVulkan();
 		if (!got && !(optionOn("arq_sat_renderer", "OpenGL") && askContext())) {
 			glScale = 1;
@@ -715,6 +779,10 @@ void retro_unload_game(void)
 	}
 	cartBackupSave();
 	satMidFrameInput = NULL;
+	if (rotation) {
+		rotation = 0;
+		environ_cb(RETRO_ENVIRONMENT_SET_ROTATION, &rotation);
+	}
 	SOUND_Close();
 	VDP1_Close();
 	VDP2REND_Close();
@@ -736,6 +804,24 @@ unsigned retro_get_region(void)
 	return pal ? RETRO_REGION_PAL : RETRO_REGION_NTSC;
 }
 
+// A row of the frame at width (stretched from its own), or black where it has none (false).
+static bool pictureRow(const struct SatFrame* f, int row, uint32_t* dst, int width)
+{
+	const uint32_t* src = f->pixels + row * f->pitch + f->x;
+	const int lw = f->lineWidths[row];
+	if (lw == width) {
+		memcpy(dst, src, width * sizeof(uint32_t));
+	} else if (lw > 4) {
+		for (int x = 0; x < width; x++) {
+			dst[x] = src[x * lw / width];
+		}
+	} else {
+		memset(dst, 0, width * sizeof(uint32_t));
+		return false;
+	}
+	return true;
+}
+
 // The lines of the displayed rectangle at one width (the widest; narrower ones stretched).
 // (copy false: only its size.)
 static void picture(const struct SatFrame* f, int* w, int* h, bool copy)
@@ -752,22 +838,30 @@ static void picture(const struct SatFrame* f, int* w, int* h, bool copy)
 	if (!copy) {
 		return;
 	}
+	static uint32_t other[704 * 8];
+	const int s = f->scale > 1 ? f->scale : 1;
 	for (int y = 0; y < f->h; y++) {
-		const uint32_t* src = f->pixels + (f->y + y) * f->pitch + f->x;
 		uint32_t* dst = out + y * width;
-		const int lw = f->lineWidths[f->y + y];
-		if (lw == width) {
-			memcpy(dst, src, width * sizeof(uint32_t));
-		} else if (lw > 4) {
+		int row = f->y + y;
+		if (!f->interlaced) {
+			pictureRow(f, row, dst, width);
+			continue;
+		}
+		// The line's two fields' rows: the current field's first.
+		const int line = row / s, r = row % s;
+		const int mine = ((line & ~1) | f->field) * s + r, theirs = ((line & ~1) | !f->field) * s + r;
+		if (deinterlace == 1) {
+			row = mine;
+		}
+		const bool drawn = pictureRow(f, row, dst, width);
+		if (!drawn && deinterlace != 1) {
+			pictureRow(f, row == mine ? theirs : mine, dst, width);
+		} else if (drawn && deinterlace == 2 && width <= 704 * 8 && pictureRow(f, row == mine ? theirs : mine, other, width)) {
 			for (int x = 0; x < width; x++) {
-				dst[x] = src[x * lw / width];
+				dst[x] = ((dst[x] + other[x]) - ((dst[x] ^ other[x]) & 0x01010101)) >> 1;
 			}
-		} else {
-			memset(dst, 0, width * sizeof(uint32_t));
 		}
 	}
-	*w = width;
-	*h = f->h;
 }
 
 void retro_run(void)
@@ -800,7 +894,7 @@ void retro_run(void)
 	int w, h;
 	picture(&f, &w, &h, onCpu);
 	if (w != lastW || h != lastH) {
-		struct retro_game_geometry g = { w, h, 704 * glScale, 576 * glScale, 352.0f / (pal ? 256.0f : 240.0f) * 6.0f / 7.0f * wide * (pal ? 288.0f : 240.0f) / ((f.interlaced ? h / 2 : h) / scale) };
+		struct retro_game_geometry g = { w, h, 704 * glScale, 576 * glScale, aspect((f.interlaced ? h / 2 : h) / scale) };
 		environ_cb(RETRO_ENVIRONMENT_SET_GEOMETRY, &g);
 		lastW = w;
 		lastH = h;
