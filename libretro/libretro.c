@@ -9,8 +9,10 @@
 #include <strings.h>
 #include <time.h>
 #include <dirent.h>
+#include <zlib.h>
 
 #include "archive.h"
+#include "cdb_lle.h"
 #include "bup.h"
 #include "cheat.h"
 #include "controls.h"
@@ -188,6 +190,11 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"Auto uses the BIOS file in the system folder, or the built-in one when there's none. Built-in boots straight into the "
 		"game without the startup screen or the console's menus; a few games don't run with it. Applies when a game next starts.",
 		NULL, "system", CHOICES({ "Auto", NULL }, { "Built-in", NULL }), "Auto" },
+	{ "arq_sat_cd_block", "CD Block", NULL,
+		"High-level models the CD block. Low-level runs the CD block's own firmware, closer to the console and much "
+		"slower; it needs the BIOS file and cdb105.bin, cdb106.bin or ygr022.bin in the system folder, or MAME's "
+		"satcdb.zip there or in mame/bios. Applies when a game next starts.",
+		NULL, "system", CHOICES({ "High-level", NULL }, { "Low-level", NULL }), "High-level" },
 	{ "arq_sat_language", "BIOS Language", NULL, "Set with the clock, from the host's, when a game starts.",
 		NULL, "system", CHOICES({ "English", NULL }, { "German", NULL }, { "French", NULL }, { "Spanish", NULL }, { "Italian", NULL }, { "Japanese", NULL }), "English" },
 	{ "arq_sat_renderer", "Renderer", NULL,
@@ -394,6 +401,79 @@ static uint8_t* readSystemFile(const char* name, size_t* size)
 	char path[4096];
 	snprintf(path, sizeof(path), "%s/%s", dir, name);
 	return readFile(path, size);
+}
+
+// A member of a .zip, stored or deflated; NULL when the archive or the member isn't there.
+static uint8_t* readZipMember(const char* path, const char* member, size_t* size)
+{
+	size_t zipSize = 0;
+	uint8_t* zip = readFile(path, &zipSize);
+	if (!zip) {
+		return NULL;
+	}
+	uint8_t* out = NULL;
+	const size_t nameLength = strlen(member);
+	// The local headers in order, as a plain archive has them.
+	for (size_t at = 0; at + 30 <= zipSize && !out;) {
+		const uint8_t* h = zip + at;
+		if (h[0] != 'P' || h[1] != 'K' || h[2] != 3 || h[3] != 4) {
+			break;
+		}
+		const unsigned method = h[8] | h[9] << 8, nameLen = h[26] | h[27] << 8, extraLen = h[28] | h[29] << 8;
+		const uint32_t packed = h[18] | h[19] << 8 | h[20] << 16 | (uint32_t)h[21] << 24;
+		const uint32_t unpacked = h[22] | h[23] << 8 | h[24] << 16 | (uint32_t)h[25] << 24;
+		const size_t data = at + 30 + nameLen + extraLen;
+		if ((h[6] & 8) || data + packed > zipSize) {
+			break;
+		}
+		if (nameLen == nameLength && !memcmp(h + 30, member, nameLength) && (method == 0 || method == 8)) {
+			out = malloc(unpacked ? unpacked : 1);
+			if (method == 0) {
+				memcpy(out, zip + data, unpacked);
+			} else {
+				z_stream z;
+				memset(&z, 0, sizeof z);
+				z.next_in = zip + data;
+				z.avail_in = packed;
+				z.next_out = out;
+				z.avail_out = unpacked;
+				if (inflateInit2(&z, -MAX_WBITS) != Z_OK || inflate(&z, Z_FINISH) != Z_STREAM_END || z.total_out != unpacked) {
+					free(out);
+					out = NULL;
+				}
+				inflateEnd(&z);
+			}
+			*size = unpacked;
+		}
+		at = data + packed;
+	}
+	free(zip);
+	return out;
+}
+
+// The CD block's firmware, 64 KB: a file of its own in the system folder, or MAME's satcdb.zip.
+static uint8_t* readCdBlockRom(void)
+{
+	static const char* const names[] = { "cdb105.bin", "cdb106.bin", "ygr022.bin", "cdb104.bin", NULL };
+	static const char* const zips[] = { "satcdb.zip", "mame/bios/satcdb.zip", NULL };
+	const char* dir = NULL;
+	if (!environ_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &dir) || !dir) {
+		return NULL;
+	}
+	for (const char* const* n = names; *n; n++) {
+		size_t size = 0;
+		uint8_t* rom = readSystemFile(*n, &size);
+		for (const char* const* z = zips; *z && !rom; z++) {
+			char path[4096];
+			snprintf(path, sizeof(path), "%s/%s", dir, *z);
+			rom = readZipMember(path, *n, &size);
+		}
+		if (rom && size == 0x10000) {
+			return rom;
+		}
+		free(rom);
+	}
+	return NULL;
 }
 
 static void readAgain(void)
@@ -898,6 +978,17 @@ bool retro_load_game(const struct retro_game_info* info)
 		}
 	}
 	satMode = satModeNamed(option("arq_sat_mode"));
+	CDBLLE_Active = false;
+	if (optionOn("arq_sat_cd_block", "Low-level")) {
+		uint8_t* cdbRom = bios ? readCdBlockRom() : NULL;
+		if (cdbRom) {
+			CDBLLE_Start(cdbRom);
+			free(cdbRom);
+		} else {
+			log_cb(RETRO_LOG_WARN, "arqSAT: the low-level CD block needs %s; using the high-level one\n",
+			       bios ? "cdb105.bin, cdb106.bin or ygr022.bin, or satcdb.zip, in the system folder" : "the BIOS file");
+		}
+	}
 	const bool ok = satInit(bios, biosSize, area, cart, rom, romSize, game.hacks);
 	free(bios);
 	free(rom);

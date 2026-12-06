@@ -25,6 +25,7 @@
 #include "disc.h"
 #include "game.h"
 #include "parts.h"
+#include "cdb_lle.h"
 #include "periph.h"
 #include "sh2.h"
 #include "sh2jit.h"
@@ -490,6 +491,18 @@ int main(int argc, char** argv)
 	}
 	if (getenv("SATRUN_PARK")) {
 		sh2IdleOn = atoi(getenv("SATRUN_PARK"));
+	}
+	// SATRUN_CDB: a command whose output is the CD block's firmware (unzip -p satcdb.zip cdb105.bin):
+	// the low-level CD block.
+	if (getenv("SATRUN_CDB")) {
+		static uint8_t cdbRom[0x10000];
+		FILE* f = popen(getenv("SATRUN_CDB"), "r");
+		if (!f || fread(cdbRom, 1, sizeof cdbRom, f) != sizeof cdbRom) {
+			fprintf(stderr, "SATRUN_CDB: no 64 KB firmware\n");
+			return 1;
+		}
+		pclose(f);
+		CDBLLE_Start(cdbRom);
 	}
 	if (!satInit(bios, biosSize, area, cart, NULL, 0, game.hacks)) {
 		fprintf(stderr, "the BIOS isn't 512 KiB\n");

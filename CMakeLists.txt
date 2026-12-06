@@ -29,6 +29,11 @@ add_library(arq_sat STATIC
 	src/bup.c
 	src/cart.c
 	src/cdb.c
+	src/cdb_lle.c
+	src/cdbl_board.c
+	src/cdbl_ring.c
+	src/cdbl_sh1.c
+	src/cdbl_sh7034.c
 	src/cheat.c
 	src/game.c
 	src/hlebios.c

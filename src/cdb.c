@@ -22,6 +22,7 @@
 #include "disc.h"
 #include "parts.h"
 #include "sh2.h"
+#include "cdb_lle.h"
 
 typedef uint8_t uint8;
 typedef uint16_t uint16;
@@ -1359,6 +1360,7 @@ static void DT_ReadIntoFIFO(void)
 // (needs to match the algorithm precision in sound.cpp, for proper CD-DA stream synch without having to get into more complicated designs)
 void CDB_SetClockRatio(uint32 ratio)
 {
+ CDBLLE_SetClockRatio(ratio);
  CDB_ClockRatio = ratio;
 }
 
@@ -1444,6 +1446,11 @@ void CDB_Kill(void)
 
 void CDB_SetDisc(bool tray_open, struct Disc* cdif)
 {
+ if(CDBLLE_Active)
+ {
+  CDBLLE_SetDisc(tray_open, cdif);
+  return;
+ }
  TrayOpen = tray_open;
  Cur_CDIF = tray_open ? NULL : cdif;
 
@@ -1467,6 +1474,8 @@ static INLINE void RecalcIRQOut(void)
 
 struct Disc* CDB_Disc(void)
 {
+	if (CDBLLE_Active)
+		return CDBLLE_Disc();
 	return Cur_CDIF;
 }
 
@@ -1485,6 +1494,11 @@ bool CDB_Ready(void)
 
 void CDB_Reset(bool powering_up)
 {
+ if(CDBLLE_Active)
+ {
+  CDBLLE_Reset(powering_up);
+  return;
+ }
  if(powering_up)
  {
   //
@@ -2071,6 +2085,11 @@ static INLINE void BufferCDDA(const uint8* inbuf, const unsigned sample_shift)
  }
 }
 
+void CDB_BufferCDDA(const uint8* raw)
+{
+ BufferCDDA(raw, 0);
+}
+
 static void Drive_Run(int64 clocks)
 {
   DriveCounter -= clocks;
@@ -2495,6 +2514,8 @@ static void ClearPendingSec(void)
 
 sscpu_timestamp_t CDB_Update(sscpu_timestamp_t timestamp)
 {
+ if(CDBLLE_Active)
+  return CDBLLE_Update(timestamp);
  if(UNLIKELY(timestamp < lastts))
  {
   SS_DBG(SS_DBG_WARNING | SS_DBG_CDB, "[CDB] [BUG] timestamp(%d) < lastts(%d)\n", timestamp, lastts);
@@ -4039,12 +4060,18 @@ sscpu_timestamp_t CDB_Update(sscpu_timestamp_t timestamp)
 
 void CDB_ResetTS(void)
 {
+ CDBLLE_ResetTS();
  lastts = 0;
 }
 
 
 uint16 CDB_Read(uint32 offset)
 {
+ if(CDBLLE_Active)
+ {
+  CDB_Update(SH7095_mem_timestamp);
+  return CDBLLE_Read(offset);
+ }
  uint16 ret = 0; //0xFFFF;
 
 #if 1
@@ -4097,6 +4124,12 @@ uint16 CDB_Read(uint32 offset)
 
 void CDB_Write_DBM(uint32 offset, uint16 DB, uint16 mask)
 {
+ if(CDBLLE_Active)
+ {
+  SS_SetEventNT(&events[SS_EVENT_CDB], CDB_Update(SH7095_mem_timestamp));
+  CDBLLE_Write(offset, DB, mask);
+  return;
+ }
  sscpu_timestamp_t nt = CDB_Update(SH7095_mem_timestamp);
 
  //SS_DBG(SS_DBG_WARNING | SS_DBG_CDB, "[CDB] Write %02x %04x %04x\n", offset, DB, mask);
@@ -4180,6 +4213,15 @@ void CDB_Write_DBM(uint32 offset, uint16 DB, uint16 mask)
 
 void CDB_StateAction(struct StateMem* sm, bool load)
 {
+	if (CDBLLE_Active) {
+		CDBLLE_StateAction(sm, load);
+		SOUND_Sync();
+		STATE_VAR(sm, load, CDDABuf);
+		STATE_VAR(sm, load, CDDABuf_RP);
+		STATE_VAR(sm, load, CDDABuf_WP);
+		STATE_VAR(sm, load, CDDABuf_Count);
+		return;
+	}
 	STATE_VAR(sm, load, GetSecLen);
 	STATE_VAR(sm, load, PutSecLen);
 	STATE_VAR(sm, load, AuthDiscType);
