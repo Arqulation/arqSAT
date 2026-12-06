@@ -27,6 +27,7 @@ add_subdirectory(arqulators)
 
 add_library(arq_sat STATIC
 	src/bup.c
+	src/bios-image.c
 	src/cart.c
 	src/cdb.c
 	src/cdb_lle.c

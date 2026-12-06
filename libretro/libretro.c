@@ -189,9 +189,11 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 	{ "arq_sat_cart", "Cartridge", NULL, "Auto gives a game the cartridge it's known to need, else backup memory. Applies when a game next starts.",
 		NULL, "system", CHOICES({ "Auto", NULL }, { "None", NULL }, { "Backup Memory", NULL }, { "1 MB RAM", NULL }, { "4 MB RAM", NULL }, { "16 MB RAM", NULL }), "Auto" },
 	{ "arq_sat_bios", "BIOS", NULL,
-		"Auto uses the BIOS file in the system folder, or the built-in one when there's none. Built-in boots straight into the "
-		"game without the startup screen or the console's menus; a few games don't run with it. Applies when a game next starts.",
-		NULL, "system", CHOICES({ "Auto", NULL }, { "Built-in", NULL }), "Auto" },
+		"Auto uses the BIOS file in the system folder, or arqSAT's own open BIOS when there's none. Built-in boots straight "
+		"into the game without a BIOS; a few games don't run with it. Applies when a game next starts.",
+		NULL, "system", CHOICES({ "Auto", NULL }, { "Open BIOS", NULL }, { "Built-in", NULL }), "Auto" },
+	{ "arq_sat_fast_boot", "Fast Boot", NULL, "Skips the open BIOS's intro. Applies when a game next starts.",
+		NULL, "system", CHOICES({ "Off", NULL }, { "On", NULL }), "Off" },
 	{ "arq_sat_cd_block", "CD Block", NULL,
 		"High-level models the CD block. Low-level runs the CD block's own firmware, closer to the console and much "
 		"slower; it needs the BIOS file and cdb105.bin, cdb106.bin or ygr022.bin in the system folder, or MAME's "
@@ -1178,24 +1180,38 @@ bool retro_load_game(const struct retro_game_info* info)
 	size_t biosSize = 0;
 	uint8_t* bios = NULL;
 	const bool builtIn = optionOn("arq_sat_bios", "Built-in") && !stv;
+	const bool open = optionOn("arq_sat_bios", "Open BIOS") && !stv;
 	if (stv && !(bios = readStvBios(area, &biosSize))) {
 		stvUnload();
 		return false;
 	}
-	for (const char* const* n = jpBios ? jpNames : usNames; *n && !bios && !builtIn; n++) {
+	for (const char* const* n = jpBios ? jpNames : usNames; *n && !bios && !builtIn && !open; n++) {
 		bios = readSystemFile(*n, &biosSize);
 		if (bios && biosSize != 524288) {
 			free(bios);
 			bios = NULL;
 		}
 	}
+	const bool biosFile = bios != NULL;
 	if (!bios && !game.saturn) {
-		log_cb(RETRO_LOG_ERROR, "arqSAT: no BIOS in the system folder (%s), and the built-in one only starts Saturn games\n",
+		log_cb(RETRO_LOG_ERROR, "arqSAT: no BIOS in the system folder (%s), and without one only Saturn games start\n",
 		       jpBios ? "sega_101.bin" : "mpr-17933.bin");
 		return false;
 	}
 	if (!bios && !builtIn) {
-		log_cb(RETRO_LOG_INFO, "arqSAT: no BIOS in the system folder (%s); using the built-in one\n", jpBios ? "sega_101.bin" : "mpr-17933.bin");
+		// arqSAT's own (bios/), its intro left out for Fast Boot.
+		if (!open) {
+			log_cb(RETRO_LOG_INFO, "arqSAT: no BIOS in the system folder (%s); using the open BIOS\n", jpBios ? "sega_101.bin" : "mpr-17933.bin");
+		}
+		biosSize = 524288;
+		bios = malloc(biosSize);
+		if (!bios) {
+			return false;
+		}
+		satOpenBios(bios);
+		if (optionOn("arq_sat_fast_boot", "On")) {
+			bios[OPEN_BIOS_FLAGS] |= 1;
+		}
 	}
 
 	int cart = game.cartKnown ? game.cartType : CART_BACKUP_MEM;
@@ -1229,13 +1245,13 @@ bool retro_load_game(const struct retro_game_info* info)
 	satMode = satModeNamed(option("arq_sat_mode"));
 	CDBLLE_Active = false;
 	if (optionOn("arq_sat_cd_block", "Low-level")) {
-		uint8_t* cdbRom = bios ? readCdBlockRom() : NULL;
+		uint8_t* cdbRom = biosFile ? readCdBlockRom() : NULL;
 		if (cdbRom) {
 			CDBLLE_Start(cdbRom);
 			free(cdbRom);
 		} else {
 			log_cb(RETRO_LOG_WARN, "arqSAT: the low-level CD block needs %s; using the high-level one\n",
-			       bios ? "cdb105.bin, cdb106.bin or ygr022.bin, or satcdb.zip, in the system folder" : "the BIOS file");
+			       biosFile ? "cdb105.bin, cdb106.bin or ygr022.bin, or satcdb.zip, in the system folder" : "the BIOS file");
 		}
 	}
 	const bool ok = satInit(bios, biosSize, area, cart, rom, romSize, game.hacks);

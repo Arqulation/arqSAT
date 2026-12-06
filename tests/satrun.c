@@ -2,7 +2,8 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  *
- * satrun bios frames [disc]: runs headless (bios - for the built-in one). SATRUN_SHOTS=prefix saves pictures (PPM) at
+ * satrun bios frames [disc]: runs headless (bios - for the built-in one, open for the open BIOS, with SATRUN_FASTBOOT=1
+ * without its intro). SATRUN_SHOTS=prefix saves pictures (PPM) at
  * SATRUN_AT=frame,frame...; ARQ_SAT_JIT=0 turns the SH-2 recompiler off (AArch64); SATRUN_THREAD=0 draws the VDP2 picture inline; SATRUN_STATE=frame saves the state there and at the end loads it, runs
  * the rest again and checks the pictures come out the same; SATRUN_PAD=from-to:mask,... holds pad 1's buttons (SMPC_SetPad's order)
  * over frames; SATRUN_CART=hex overrides the cartridge (CART_*) Mednafen's table picks; SATRUN_RTC=0 leaves the clock unset (=seconds since 1970 sets a fixed time); SATRUN_EVERY=n prints the frame, the master SH-2's PC and a hash of the
@@ -488,7 +489,14 @@ int main(int argc, char** argv)
 	static uint8_t biosFile[524288];
 	uint8_t* bios = NULL;
 	size_t biosSize = 0;
-	if (strcmp(argv[1], "-")) {
+	if (!strcmp(argv[1], "open")) {
+		bios = biosFile;
+		biosSize = sizeof(biosFile);
+		satOpenBios(bios);
+		if (getenv("SATRUN_FASTBOOT")) {
+			bios[OPEN_BIOS_FLAGS] |= 1;
+		}
+	} else if (strcmp(argv[1], "-")) {
 		FILE* bf = fopen(argv[1], "rb");
 		if (!bf) {
 			fprintf(stderr, "can't read %s\n", argv[1]);
@@ -737,7 +745,7 @@ int main(int argc, char** argv)
 		}
 	}
 	struct StateMem state = { NULL, 0, 0, false };
-	uint64_t* hashes = calloc(frames + 1, sizeof(uint64_t));
+	uint64_t* hashes = calloc(frames + 6001, sizeof(uint64_t));
 	uint64_t soundHash = 1469598103934665603ULL;
 	// SATRUN_WAV=path: the sound as a WAV file (16-bit stereo, 44100 Hz).
 	FILE* wav = getenv("SATRUN_WAV") ? fopen(getenv("SATRUN_WAV"), "wb") : NULL;
@@ -746,7 +754,13 @@ int main(int argc, char** argv)
 		fwrite("RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x02\0\x44\xAC\0\0\x10\xB1\x02\0\x04\0\x10\0data\0\0\0\0", 1, 44, wav);
 	}
 	devicesSetUp();
-	for (int i = 1; i <= frames; i++) {
+	// SATRUN_FROMGAME=1: the frames for SATRUN_PAD, SATRUN_AT and SATRUN_EVERY (and how many to run) counted
+	// from the first one that ends with the master SH-2 in the game (the low work RAM, or the high from
+	// IP.BIN's code after its security code on), so BIOSes that boot at different speeds can be compared.
+	const bool fromGame = getenv("SATRUN_FROMGAME") != NULL;
+	int gameFrames = 0;
+	for (int i = 1; fromGame ? gameFrames < frames && i <= frames + 6000 : i <= frames; i++) {
+		const int n = fromGame ? (gameFrames ? gameFrames + 1 : 0) : i;
 		if (i == 2 && getenv("SATRUN_DSPFUZZ")) {
 			dspFuzz(atoi(getenv("SATRUN_DSPFUZZ")));
 			return 0;
@@ -766,11 +780,11 @@ int main(int argc, char** argv)
 			printf("state saved after frame %d: %zu bytes\n", stateAt, state.len);
 		}
 		satTraceBus = (i == traceAt);
-		SMPC_SetPad(0, padAt(i));
+		SMPC_SetPad(0, padAt(n));
 		if (stvGame) {
-			panelAt(i);
+			panelAt(n);
 		}
-		inputAt(i);
+		inputAt(n);
 		f.pixels = pixels;
 		f.lineWidths = lineWidths;
 		satEmulateFrame(&f);
@@ -791,6 +805,12 @@ int main(int argc, char** argv)
 				gpuHost.frame(gpuHost.user, gpuDevice, NULL);
 			}
 		}
+		const uint32_t pc = CPU[0].PC & 0x07FFFFFF;
+		if (fromGame && (gameFrames || (pc >= 0x00200000 && pc < 0x00300000) || pc >= 0x06002E00)) {
+			if (!gameFrames++) {
+				printf("game starts after frame %d\n", i);
+			}
+		}
 		hashes[i] = hashPicture(&f);
 		for (int k = 0; k < f.soundFrames * 2; k++) {
 			soundHash = (soundHash ^ (uint16_t) sound[k]) * 1099511628211ULL;
@@ -798,9 +818,9 @@ int main(int argc, char** argv)
 		if (wav) {
 			wavBytes += fwrite(sound, 4, f.soundFrames, wav) * 4;
 		}
-		if (shots && atFrame(at, i)) {
+		if (shots && n && atFrame(at, n)) {
 			char path[1024];
-			snprintf(path, sizeof(path), "%s-%05d.ppm", shots, i);
+			snprintf(path, sizeof(path), "%s-%05d.ppm", shots, n);
 			savePicture(&f, path);
 		}
 		// SATRUN_OREG=1: the SMPC's output registers (the last INTBACK's controller report) at the SATRUN_AT frames.
@@ -823,8 +843,8 @@ int main(int argc, char** argv)
 			}
 			printf("\n");
 		}
-		if (every && i % every == 0) {
-			printf("frame %5d pc %08x slave %08x picture %016llx (%dx%d) sound %016llx\n", i, CPU[0].PC, CPU[1].PC, (unsigned long long) hashPicture(&f), f.lineWidths[f.y], f.h, (unsigned long long) soundHash);
+		if (every && n && n % every == 0) {
+			printf("frame %5d pc %08x slave %08x picture %016llx (%dx%d) sound %016llx\n", n, CPU[0].PC, CPU[1].PC, (unsigned long long) hashPicture(&f), f.lineWidths[f.y], f.h, (unsigned long long) soundHash);
 			fflush(stdout);
 		}
 	}

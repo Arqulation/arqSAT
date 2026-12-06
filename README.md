@@ -29,10 +29,13 @@ This builds the libretro core, `arq_sat_libretro.so` (with `libretro/arq_sat_lib
 
     ./build/satrun mpr-17933.bin 600 [game.chd]
 
-The core wants the BIOS for the disc's region in the frontend's system folder: `sega_101.bin`
-(Japan) or `mpr-17933.bin` (North America and Europe). The console's backup memory is the frontend's
-save file; a backup memory cartridge is kept as `<game>.bcr` in the save folder. Discs that came with
-a ROM cartridge need its dump (`mpr-18811-mx.ic1` or `mpr-19367-mx.ic1`) in the system folder.
+The core uses the BIOS for the disc's region from the frontend's system folder: `sega_101.bin`
+(Japan) or `mpr-17933.bin` (North America and Europe). Without one it runs its own open BIOS, built
+from the sources in [bios/](bios/README.md); the Fast Boot option skips its intro.
+
+The console's backup memory is the frontend's save file; a backup memory cartridge is kept as
+`<game>.bcr` in the save folder. Discs that came with a ROM cartridge need its dump
+(`mpr-18811-mx.ic1` or `mpr-19367-mx.ic1`) in the system folder.
 The low-level CD block needs `cdb105.bin`, `cdb106.bin` or `ygr022.bin` there, or MAME's
 `satcdb.zip` there or in `mame/bios`.
 

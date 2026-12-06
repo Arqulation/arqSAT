@@ -1,0 +1,80 @@
+/* Copyright (c) 2026 Magnominus
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ *
+ * Power-on, and booting a disc: IP.BIN to 0x06002000, the first file of the root directory to where
+ * IP.BIN says, then IP.BIN's code after its security code. The machine is left as arqSAT's built-in
+ * BIOS leaves it (src/hlebios.c, after Yabause/Kronos's, Copyright 2006-2007 Theo Berkau). */
+#include "kernel.h"
+
+extern uint8_t __bss_start[], __bss_end[];
+
+void bootMain(void)
+{
+	CCR = 0x11;
+	memset(__bss_start, 0, (size_t) (__bss_end - __bss_start));
+	VDP2_REG(0x00) = 0x8000;
+	kernelInit();
+	cdInit();
+	if (!(biosFlags & 1)) {
+		intro();
+	}
+}
+
+bool bootDisc(void)
+{
+	// (The low work RAM held the BIOS's variables and stack; a game finds it cleared.)
+	memset((void*) 0x20200000, 0, 0x100000);
+	if (cdAuthenticate() != DISC_SATURN) {
+		return false;
+	}
+	uint8_t* const ip = (uint8_t*) 0x26002000;
+	if (!cdRead(150, 16, ip, 16 * 2048) || memcmp(ip, "SEGA SEGASATURN ", 16)) {
+		return false;
+	}
+	// The first file in the root directory.
+	uint32_t sector[512];
+	const uint8_t* s = (const uint8_t*) sector;
+	if (!cdRead(166, 1, sector, 2048) || !cdRead(150 + le32(s + 0x9C + 2), 1, sector, 2048)) {
+		return false;
+	}
+	const uint8_t* rec = s;
+	for (unsigned i = 0; i < 2 && rec[0]; i++) {
+		rec += rec[0];
+	}
+	if (rec >= s + 2048 - 34 || !rec[0]) {
+		return false;
+	}
+	const uint32_t first = le32(rec + 2), size = le32(rec + 10), at = be32(ip + 0xF0);
+	if (!cdRead(150 + first, (size + 2047) / 2048, (void*) (at | 0x20000000), size)) {
+		return false;
+	}
+	cdFinish();
+	kernelInit();
+	SLAVE_STACK = be32(ip + 0xEC) ? be32(ip + 0xEC) : 0x06001000;
+
+	// The SCU's bus settings and A-bus interrupt acknowledge.
+	SCU_AIACK = 1;
+	SCU(0xB0) = 0x1FF01FF0;
+	SCU(0xB4) = 0x1FF01FF0;
+	SCU(0xB8) = 0x1F;
+	SCU(0xC4) = 1;
+	// VDP2's color RAM as the BIOS leaves it, every VDP1 command an end, the display on at 320 by 224.
+	static const uint16_t cram[16] = { 0x8000, 0x9908, 0xCA94, 0xF39C, 0xFBDE, 0xFB16, 0x9084, 0xF20C,
+	                                   0xF106, 0xF18A, 0xB9CE, 0xA14A, 0xE318, 0xEB5A, 0xF39C, 0xFBDE };
+	for (unsigned i = 0; i < 16; i++) {
+		REG16(VDP2_CRAM + i * 2) = cram[i];
+	}
+	for (uint32_t i = 0; i < 0x80000; i += 0x20) {
+		REG16(VDP1_VRAM + i) = 0x8000;
+	}
+	VDP2_REG(0x00) = 0x8000;
+
+	ICR = 0x0001;
+	TIER = 0x80;
+	VCRC = 0x6465;
+	VCRWDT = 0x6869;
+	IPRB = 0x0F00;
+	CCR = 0x11;
+	enterGame(0x06002E00, be32(ip + 0xE8) ? be32(ip + 0xE8) : 0x06002000);
+	return false;
+}

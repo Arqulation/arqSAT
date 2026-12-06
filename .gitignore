@@ -3,3 +3,5 @@ build*/
 *.png
 !/app/icon.png
 !/app/android-res/**/*.png
+bios/*.o
+bios/*.elf

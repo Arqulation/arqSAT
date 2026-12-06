@@ -27,6 +27,9 @@ struct SatFrame {
 
 // cartType: CART_*; cartRom: the ROM cartridges' 2 MiB; hacks: HORRIBLEHACK_*.
 bool satInit(const uint8_t* bios, size_t biosSize, unsigned smpcArea, int cartType, const uint8_t* cartRom, size_t cartRomSize, uint32_t hacks);
+// arqSAT's own open BIOS (bios/), 512 KiB to rom. Bit 0 of its byte at OPEN_BIOS_FLAGS set leaves its intro out.
+enum { OPEN_BIOS_FLAGS = 0x23 };
+void satOpenBios(uint8_t* rom);
 int32_t satEmulateFrame(struct SatFrame* frame);
 // Called mid-frame (in vertical blanking), for a frontend to read the controllers again (Mednafen's MidSync).
 extern void (*satMidFrameInput)(void);
