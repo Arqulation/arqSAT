@@ -25,6 +25,7 @@
 #include "gfx-vulkan.h"
 #include <sys/stat.h>
 #include "parts.h"
+#include "stv.h"
 #include "vdp2_render.h"
 
 static retro_environment_t environ_cb;
@@ -403,51 +404,119 @@ static uint8_t* readSystemFile(const char* name, size_t* size)
 	return readFile(path, size);
 }
 
-// A member of a .zip, stored or deflated; NULL when the archive or the member isn't there.
+// A .zip's members, from its central directory.
+struct ZipEntry {
+	char name[128];
+	unsigned method;
+	uint32_t packed, unpacked, local;
+};
+
+static int zipList(FILE* f, struct ZipEntry* out, int room)
+{
+	uint8_t tail[65536 + 22];
+	if (fseek(f, 0, SEEK_END)) {
+		return -1;
+	}
+	const long size = ftell(f);
+	const long n = size < (long) sizeof tail ? size : (long) sizeof tail;
+	if (n < 22 || fseek(f, size - n, SEEK_SET) || fread(tail, 1, n, f) != (size_t) n) {
+		return -1;
+	}
+	long e = n - 22;
+	while (e >= 0 && !(tail[e] == 'P' && tail[e + 1] == 'K' && tail[e + 2] == 5 && tail[e + 3] == 6)) {
+		e--;
+	}
+	if (e < 0) {
+		return -1;
+	}
+	const unsigned count = tail[e + 10] | tail[e + 11] << 8;
+	const uint32_t cdSize = tail[e + 12] | tail[e + 13] << 8 | tail[e + 14] << 16 | (uint32_t) tail[e + 15] << 24;
+	const uint32_t cdAt = tail[e + 16] | tail[e + 17] << 8 | tail[e + 18] << 16 | (uint32_t) tail[e + 19] << 24;
+	uint8_t* cd = malloc(cdSize ? cdSize : 1);
+	if (!cd || fseek(f, cdAt, SEEK_SET) || fread(cd, 1, cdSize, f) != cdSize) {
+		free(cd);
+		return -1;
+	}
+	int got = 0;
+	for (uint32_t at = 0, i = 0; i < count && at + 46 <= cdSize && got < room; i++) {
+		const uint8_t* h = cd + at;
+		if (h[0] != 'P' || h[1] != 'K' || h[2] != 1 || h[3] != 2) {
+			break;
+		}
+		const unsigned nameLen = h[28] | h[29] << 8, extraLen = h[30] | h[31] << 8, commentLen = h[32] | h[33] << 8;
+		if (at + 46 + nameLen > cdSize) {
+			break;
+		}
+		struct ZipEntry* z = &out[got];
+		z->method = h[10] | h[11] << 8;
+		z->packed = h[20] | h[21] << 8 | h[22] << 16 | (uint32_t) h[23] << 24;
+		z->unpacked = h[24] | h[25] << 8 | h[26] << 16 | (uint32_t) h[27] << 24;
+		z->local = h[42] | h[43] << 8 | h[44] << 16 | (uint32_t) h[45] << 24;
+		if (nameLen < sizeof z->name) {
+			memcpy(z->name, h + 46, nameLen);
+			z->name[nameLen] = 0;
+			got++;
+		}
+		at += 46 + nameLen + extraLen + commentLen;
+	}
+	free(cd);
+	return got;
+}
+
+// A member's bytes, stored or deflated.
+static bool zipExtract(FILE* f, const struct ZipEntry* z, uint8_t* out)
+{
+	uint8_t h[30];
+	if ((z->method != 0 && z->method != 8) || fseek(f, z->local, SEEK_SET) || fread(h, 1, 30, f) != 30 ||
+	    h[0] != 'P' || h[1] != 'K' || h[2] != 3 || h[3] != 4 || fseek(f, (h[26] | h[27] << 8) + (h[28] | h[29] << 8), SEEK_CUR)) {
+		return false;
+	}
+	if (z->method == 0) {
+		return fread(out, 1, z->unpacked, f) == z->unpacked;
+	}
+	uint8_t* packed = malloc(z->packed ? z->packed : 1);
+	bool ok = packed && fread(packed, 1, z->packed, f) == z->packed;
+	if (ok) {
+		z_stream s;
+		memset(&s, 0, sizeof s);
+		s.next_in = packed;
+		s.avail_in = z->packed;
+		s.next_out = out;
+		s.avail_out = z->unpacked;
+		ok = inflateInit2(&s, -MAX_WBITS) == Z_OK && inflate(&s, Z_FINISH) == Z_STREAM_END && s.total_out == z->unpacked;
+		inflateEnd(&s);
+	}
+	free(packed);
+	return ok;
+}
+
+static const struct ZipEntry* zipFind(const struct ZipEntry* list, int n, const char* name)
+{
+	for (int i = 0; i < n; i++) {
+		if (!strcasecmp(list[i].name, name)) {
+			return &list[i];
+		}
+	}
+	return NULL;
+}
+
+// A member of a .zip; NULL when the archive or the member isn't there.
 static uint8_t* readZipMember(const char* path, const char* member, size_t* size)
 {
-	size_t zipSize = 0;
-	uint8_t* zip = readFile(path, &zipSize);
-	if (!zip) {
+	static struct ZipEntry list[512];
+	FILE* f = fopen(path, "rb");
+	if (!f) {
 		return NULL;
 	}
-	uint8_t* out = NULL;
-	const size_t nameLength = strlen(member);
-	// The local headers in order, as a plain archive has them.
-	for (size_t at = 0; at + 30 <= zipSize && !out;) {
-		const uint8_t* h = zip + at;
-		if (h[0] != 'P' || h[1] != 'K' || h[2] != 3 || h[3] != 4) {
-			break;
-		}
-		const unsigned method = h[8] | h[9] << 8, nameLen = h[26] | h[27] << 8, extraLen = h[28] | h[29] << 8;
-		const uint32_t packed = h[18] | h[19] << 8 | h[20] << 16 | (uint32_t)h[21] << 24;
-		const uint32_t unpacked = h[22] | h[23] << 8 | h[24] << 16 | (uint32_t)h[25] << 24;
-		const size_t data = at + 30 + nameLen + extraLen;
-		if ((h[6] & 8) || data + packed > zipSize) {
-			break;
-		}
-		if (nameLen == nameLength && !memcmp(h + 30, member, nameLength) && (method == 0 || method == 8)) {
-			out = malloc(unpacked ? unpacked : 1);
-			if (method == 0) {
-				memcpy(out, zip + data, unpacked);
-			} else {
-				z_stream z;
-				memset(&z, 0, sizeof z);
-				z.next_in = zip + data;
-				z.avail_in = packed;
-				z.next_out = out;
-				z.avail_out = unpacked;
-				if (inflateInit2(&z, -MAX_WBITS) != Z_OK || inflate(&z, Z_FINISH) != Z_STREAM_END || z.total_out != unpacked) {
-					free(out);
-					out = NULL;
-				}
-				inflateEnd(&z);
-			}
-			*size = unpacked;
-		}
-		at = data + packed;
+	const int n = zipList(f, list, 512);
+	const struct ZipEntry* z = n > 0 ? zipFind(list, n, member) : NULL;
+	uint8_t* out = z ? malloc(z->unpacked ? z->unpacked : 1) : NULL;
+	if (out && !zipExtract(f, z, out)) {
+		free(out);
+		out = NULL;
 	}
-	free(zip);
+	fclose(f);
+	*size = out ? z->unpacked : 0;
 	return out;
 }
 
@@ -474,6 +543,163 @@ static uint8_t* readCdBlockRom(void)
 		free(rom);
 	}
 	return NULL;
+}
+
+// ---- ST-V games, as MAME's sets: a clone's zip has only its own files, and the rest come from its
+// parent's zip in the same folder.
+
+enum { STV_ZIPS = 2, STV_ZIP_ENTRIES = 64 };
+static struct StvZip {
+	char path[4096];
+	struct ZipEntry list[STV_ZIP_ENTRIES];
+	int n;
+} stvZips[STV_ZIPS];
+static int stvZipCount;
+static char stvEepPath[4096];
+
+static bool stvRead(void* ctx, const char* name, uint8_t* buffer, uint32_t size)
+{
+	(void) ctx;
+	for (int i = 0; i < stvZipCount; i++) {
+		const struct ZipEntry* z = zipFind(stvZips[i].list, stvZips[i].n, name);
+		if (!z || z->unpacked != size) {
+			continue;
+		}
+		FILE* f = fopen(stvZips[i].path, "rb");
+		const bool ok = f && zipExtract(f, z, buffer);
+		if (f) {
+			fclose(f);
+		}
+		if (ok) {
+			return true;
+		}
+	}
+	log_cb(RETRO_LOG_ERROR, "arqSAT: the ST-V game's %s (%u bytes) isn't in its zip or its parent's\n", name, size);
+	return false;
+}
+
+static bool stvZipAdd(const char* path)
+{
+	if (stvZipCount == STV_ZIPS) {
+		return false;
+	}
+	struct StvZip* z = &stvZips[stvZipCount];
+	FILE* f = fopen(path, "rb");
+	z->n = f ? zipList(f, z->list, STV_ZIP_ENTRIES) : -1;
+	if (f) {
+		fclose(f);
+	}
+	if (z->n <= 0) {
+		return false;
+	}
+	snprintf(z->path, sizeof z->path, "%s", path);
+	stvZipCount++;
+	return true;
+}
+
+// Whether the first zip's member starts with the bytes whose CRC the table gives, for the games
+// whose files share names.
+static bool stvHeadMatches(const struct ZipEntry* z, uint32_t crc)
+{
+	uint8_t* data = malloc(z->unpacked ? z->unpacked : 1);
+	FILE* f = fopen(stvZips[0].path, "rb");
+	const bool ok = data && f && zipExtract(f, z, data) && crc32(0, data, z->unpacked < 128 ? z->unpacked : 128) == crc;
+	if (f) {
+		fclose(f);
+	}
+	free(data);
+	return ok;
+}
+
+// The game whose files the zip holds most of, or NULL when it holds none of any game's. A clone's
+// parent zip beside it is noted for stvRead.
+static const struct StvGame* stvIdentify(const char* path)
+{
+	stvZipCount = 0;
+	if (!stvZipAdd(path)) {
+		return NULL;
+	}
+	size_t count;
+	const struct StvGame* games = stvGames(&count);
+	const struct StvGame* best = NULL;
+	int bestScore = 0;
+	for (size_t g = 0; g < count; g++) {
+		int score = 0;
+		for (unsigned i = 0; i < 16 && games[g].rom_layout[i].size; i++) {
+			const struct StvRom* r = &games[g].rom_layout[i];
+			const struct ZipEntry* z = zipFind(stvZips[0].list, stvZips[0].n, r->fname);
+			if (r->head_crc32 && (!z || !stvHeadMatches(z, r->head_crc32))) {
+				score = 0;
+				break;
+			}
+			score += z != NULL;
+		}
+		if (score > bestScore) {
+			best = &games[g];
+			bestScore = score;
+		}
+	}
+	if (!best) {
+		return NULL;
+	}
+	if (best->parent) {
+		char parent[4096];
+		const char* slash = strrchr(path, '/');
+		snprintf(parent, sizeof parent, "%.*s%s.zip", slash ? (int) (slash - path + 1) : 0, path, best->parent);
+		stvZipAdd(parent);
+	}
+	return best;
+}
+
+// The ST-V BIOS for the area: a file of its own in the system folder, or MAME's stvbios.zip.
+static uint8_t* readStvBios(unsigned area, size_t* size)
+{
+	const char* name = area == SMPC_AREA_JP || area == SMPC_AREA_ASIA_NTSC ? "epr-20091.ic8" :
+	                   area == SMPC_AREA_NA || area == SMPC_AREA_CSA_NTSC || area == SMPC_AREA_CSA_PAL ? "epr-17952a.ic8" : "epr-17954a.ic8";
+	static const char* const zips[] = { "stvbios.zip", "mame/bios/stvbios.zip", NULL };
+	const char* dir = NULL;
+	if (!environ_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &dir) || !dir) {
+		return NULL;
+	}
+	uint8_t* bios = readSystemFile(name, size);
+	for (const char* const* z = zips; *z && !bios; z++) {
+		char path[4096];
+		snprintf(path, sizeof(path), "%s/%s", dir, *z);
+		bios = readZipMember(path, name, size);
+	}
+	if (bios && *size != 524288) {
+		free(bios);
+		bios = NULL;
+	}
+	if (!bios) {
+		log_cb(RETRO_LOG_ERROR, "arqSAT: ST-V games need the BIOS %s, or MAME's stvbios.zip, in the system folder\n", name);
+	}
+	return bios;
+}
+
+// The cabinet's EEPROM: <saves>/<game>.eep.
+static void stvEepromLoad(void)
+{
+	size_t n;
+	uint8_t* data = stvEepPath[0] ? readFile(stvEepPath, &n) : NULL;
+	if (data && n == 128) {
+		stvEepromSet(data);
+	}
+	free(data);
+}
+
+static void stvEepromSave(void)
+{
+	uint8_t data[128];
+	if (!stvGame || !stvEepPath[0]) {
+		return;
+	}
+	stvEepromGet(data);
+	FILE* f = fopen(stvEepPath, "wb");
+	if (f) {
+		fwrite(data, 1, sizeof data, f);
+		fclose(f);
+	}
 }
 
 static void readAgain(void)
@@ -704,6 +930,7 @@ static void importSaves(void)
 static void savesWritten(void)
 {
 	cartBackupSave();
+	stvEepromSave();
 	if (sharedSystem) {
 		systemBackupSave();
 	}
@@ -882,6 +1109,19 @@ bool retro_load_game(const struct retro_game_info* info)
 	}
 	snprintf(gamePath, sizeof(gamePath), "%s", info->path);
 	snprintf(imagePath, sizeof(imagePath), "%s", info->path);
+	stvUnload();
+	stvEepPath[0] = 0;
+	const struct StvGame* stv = hasExtension(info->path, ".zip") ? stvIdentify(info->path) : NULL;
+	if (stv) {
+		log_cb(RETRO_LOG_INFO, "arqSAT: ST-V game %s\n", stv->name);
+		if (!stvLoad(stv, stvRead, NULL)) {
+			return false;
+		}
+		memset(&game, 0, sizeof game);
+		disc = NULL;
+		discs = 1;
+		discIndex = 0;
+	} else {
 	if (archiveIs(info->path)) {
 		const char* where = option("arq_sat_archives");
 		enum ArchiveMode mode = !where || !strcmp(where, "In Place") ? ARCHIVE_IN_PLACE : !strcmp(where, "RAM, compressed") ? ARCHIVE_RAM_COMPRESSED :
@@ -914,8 +1154,9 @@ bool retro_load_game(const struct retro_game_info* info)
 	}
 	satIdentify(disc, &game);
 	log_cb(RETRO_LOG_INFO, "arqSAT: product %s, areas %s\n", game.sgid, game.sgarea);
+	}
 
-	unsigned area = game.saturn ? game.area : SMPC_AREA_NA;
+	unsigned area = stv ? stv->area : game.saturn ? game.area : SMPC_AREA_NA;
 	const char* region = option("arq_sat_region");
 	if (region && !strcmp(region, "Japan")) {
 		area = SMPC_AREA_JP;
@@ -932,7 +1173,11 @@ bool retro_load_game(const struct retro_game_info* info)
 	static const char* const usNames[] = { "mpr-17933.bin", "sega_100a.bin", NULL };
 	size_t biosSize = 0;
 	uint8_t* bios = NULL;
-	const bool builtIn = optionOn("arq_sat_bios", "Built-in");
+	const bool builtIn = optionOn("arq_sat_bios", "Built-in") && !stv;
+	if (stv && !(bios = readStvBios(area, &biosSize))) {
+		stvUnload();
+		return false;
+	}
 	for (const char* const* n = jpBios ? jpNames : usNames; *n && !bios && !builtIn; n++) {
 		bios = readSystemFile(*n, &biosSize);
 		if (bios && biosSize != 524288) {
@@ -1012,6 +1257,18 @@ bool retro_load_game(const struct retro_game_info* info)
 	CDB_SetDisc(false, disc);
 	cartBackupPath();
 	cartBackupLoad();
+	if (stv) {
+		char name[1024];
+		const char* base = strrchr(gamePath, '/');
+		snprintf(name, sizeof(name), "%s", base ? base + 1 : gamePath);
+		char* dot = strrchr(name, '.');
+		if (dot) {
+			*dot = 0;
+		}
+		strncat(name, ".eep", sizeof(name) - strlen(name) - 1);
+		savesPath(stvEepPath, sizeof(stvEepPath), name);
+		stvEepromLoad();
+	}
 	sharedSystem = optionOn("arq_sat_shared_system", "On");
 	if (sharedSystem) {
 		systemBackupLoad();
@@ -1102,6 +1359,7 @@ void retro_unload_game(void)
 	disc = NULL;
 	archiveClose(archive);
 	archive = NULL;
+	stvUnload();
 	loaded = false;
 }
 

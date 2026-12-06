@@ -11,6 +11,7 @@
 #include "controls.h"
 #include "options.h"
 #include "periph.h"
+#include "stv.h"
 #include "vdp2_render.h"
 
 #define DEVICE_3DPAD RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 0)
@@ -378,8 +379,31 @@ static void readPlayer(unsigned port, uint8_t* data)
 	}
 }
 
+// The ST-V cabinet: two pads, a coin a press of Select, test on L3 and service on R3 (Beetle
+// Saturn's buttons).
+static void readCabinet(void)
+{
+	static bool coinHeld[2];
+	for (unsigned port = 0; port < 2; port++) {
+		const unsigned type = device[port];
+		uint8_t data[PERIPH_DATA];
+		device[port] = RETRO_DEVICE_JOYPAD;
+		readPlayer(port, data);
+		device[port] = type;
+		SMPC_SetInputData(port, data);
+		if (toggled(port, RETRO_DEVICE_ID_JOYPAD_SELECT, &coinHeld[port])) {
+			stvInsertCoin();
+		}
+	}
+	stvSetPanel((button(0, RETRO_DEVICE_ID_JOYPAD_L3) << 2) | (button(0, RETRO_DEVICE_ID_JOYPAD_R3) << 3));
+}
+
 void controlsRead(void)
 {
+	if (stvGame) {
+		readCabinet();
+		return;
+	}
 	const unsigned players = (tap[0] ? 6 : 1) + (tap[1] ? 6 : 1);
 	for (unsigned port = 0; port < players; port++) {
 		uint8_t data[PERIPH_DATA];

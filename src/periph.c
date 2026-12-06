@@ -17,6 +17,7 @@
 #include <stdlib.h>
 
 #include "periph.h"
+#include "stv.h"
 #include "vdp2_render.h"
 
 enum { KB_FIFO = 16 };
@@ -881,6 +882,11 @@ static void TransformInput(unsigned vp)
 
 void SMPC_SetInputData(unsigned port, const uint8_t data[PERIPH_DATA])
 {
+	// The ST-V's two players are pads on its I/O chip.
+	if (stvGame) {
+		stvSetInput(port, (uint16_t) (data[0] | data[1] << 8));
+		return;
+	}
 	if (port < 12) {
 		memcpy(Data[port], data, PERIPH_DATA);
 		TransformInput(port);
@@ -926,6 +932,9 @@ void periphInit(void)
 
 uint8_t periphBus(unsigned sport, sscpu_timestamp_t timestamp, uint8_t smpc_out, uint8_t smpc_out_asserted)
 {
+	if (stvGame) {
+		return stvPortBus(sport, timestamp, smpc_out, smpc_out_asserted);
+	}
 	if (TapOn[sport]) {
 		return TapBus(&Taps[sport], timestamp, smpc_out, smpc_out_asserted);
 	}
@@ -934,6 +943,9 @@ uint8_t periphBus(unsigned sport, sscpu_timestamp_t timestamp, uint8_t smpc_out,
 
 void periphPower(unsigned sport)
 {
+	if (stvGame) {
+		return;
+	}
 	if (TapOn[sport]) {
 		TapPower(&Taps[sport]);
 	} else {
@@ -943,6 +955,9 @@ void periphPower(unsigned sport)
 
 void periphLineHook(sscpu_timestamp_t timestamp, int32_t out_line, int32_t div, int32_t coord_adj)
 {
+	if (stvGame) {
+		return;
+	}
 	for (unsigned sp = 0; sp < 2; sp++) {
 		if (TapOn[sp]) {
 			for (unsigned i = 0; i < 6; i++) {
@@ -960,7 +975,7 @@ void periphLineHook(sscpu_timestamp_t timestamp, int32_t out_line, int32_t div, 
 sscpu_timestamp_t periphNextEvent(void)
 {
 	sscpu_timestamp_t nt = SS_EVENT_DISABLED_TS;
-	for (unsigned sp = 0; sp < 2; sp++) {
+	for (unsigned sp = 0; sp < 2 && !stvGame; sp++) {
 		if (!TapOn[sp]) {
 			nt = MIN(nt, Virtual[Direct[sp]].NextEventTS);
 		}
@@ -970,6 +985,10 @@ sscpu_timestamp_t periphNextEvent(void)
 
 void periphResetTS(void)
 {
+	if (stvGame) {
+		stvResetTS();
+		return;
+	}
 	for (unsigned sp = 0; sp < 2; sp++) {
 		if (TapOn[sp]) {
 			Taps[sp].LastTS = 0;
@@ -984,6 +1003,9 @@ void periphResetTS(void)
 
 void periphEndFrame(struct SatFrame* frame, sscpu_timestamp_t timestamp, bool clock28m)
 {
+	if (stvGame) {
+		return;
+	}
 	for (unsigned sp = 0; sp < 2; sp++) {
 		if (TapOn[sp]) {
 			struct Multitap* const t = &Taps[sp];
@@ -1008,6 +1030,10 @@ void periphEndFrame(struct SatFrame* frame, sscpu_timestamp_t timestamp, bool cl
 
 void periphUpdateInput(int32_t time_elapsed)
 {
+	if (stvGame) {
+		stvUpdateInput(time_elapsed);
+		return;
+	}
 	for (unsigned vp = 0; vp < 12; vp++) {
 		UpdateInput(&Virtual[vp], Data[vp], time_elapsed);
 		if (Virtual[vp].type == PERIPH_MOUSE) {

@@ -26,6 +26,7 @@
 
 #include "m68k.h"
 #include "parts.h"
+#include "stv.h"
 
 enum {
 	ENV_PHASE_ATTACK = 0,
@@ -1408,10 +1409,17 @@ static NO_INLINE void RunSCSP(void)
 	next_scsp_time += 256;
 }
 
+// On the ST-V nothing answers below 0x800000 but the sound RAM and chip: reads float, writes go
+// nowhere, where a Saturn's 68000 would wait forever.
+#define STV_UNMAPPED(A) (stvGame && !((A) & 0x800000))
+
 static uint8_t SoundCPU_BusRead8(uint32_t A)
 {
 	if (UNLIKELY(A & 0xE00000)) {
 		SoundCPU.timestamp += 4;
+		if (STV_UNMAPPED(A)) {
+			return 0xFF;
+		}
 		m68kSignalDTACKHalted(&SoundCPU, A);
 		longjmp(jbuf, 1);
 	}
@@ -1431,6 +1439,8 @@ static uint16_t SoundCPU_BusRead16(uint32_t A)
 		SoundCPU.timestamp += 4;
 		if (A & 1) {
 			m68kSignalAddressError(&SoundCPU, A, 0x3);
+		} else if (STV_UNMAPPED(A)) {
+			return 0xFFFF;
 		} else {
 			m68kSignalDTACKHalted(&SoundCPU, A);
 		}
@@ -1452,6 +1462,8 @@ static uint16_t SoundCPU_BusReadInstr(uint32_t A)
 		SoundCPU.timestamp += 4;
 		if (A & 1) {
 			m68kSignalAddressError(&SoundCPU, A, 0x2);
+		} else if (STV_UNMAPPED(A)) {
+			return 0xFFFF;
 		} else {
 			m68kSignalDTACKHalted(&SoundCPU, A);
 		}
@@ -1470,6 +1482,8 @@ static INLINE void SoundCPU_BusWrite(uint32_t A, uint32_t V, unsigned size)
 		SoundCPU.timestamp += 4;
 		if (A & (size - 1)) {
 			m68kSignalAddressError(&SoundCPU, A, 0x1);
+		} else if (STV_UNMAPPED(A)) {
+			return;
 		} else {
 			m68kSignalDTACKHalted(&SoundCPU, A);
 		}
@@ -1497,6 +1511,13 @@ static void SoundCPU_BusWrite16(uint32_t A, uint16_t V)
 static void SoundCPU_BusRMW(uint32_t A, M68KRmwCallback cb)
 {
 	if (UNLIKELY(A & 0xE00000)) {
+		if (STV_UNMAPPED(A)) {
+			uint32_t tmp = 0xFF;
+			SoundCPU.timestamp += 2;
+			cb(&SoundCPU, tmp);
+			SoundCPU.timestamp += 6;
+			return;
+		}
 		SoundCPU.timestamp += 4;
 		m68kSignalDTACKHalted(&SoundCPU, A);
 		longjmp(jbuf, 1);
@@ -1718,6 +1739,12 @@ void SOUND_Reset68K(void)
 {
 	SndBefore();
 	m68kReset(&SoundCPU, false);
+}
+
+void SOUND_ResetSCSP(void)
+{
+	SndBefore();
+	SCSP_Reset(false);
 }
 
 void SOUND_Set68KActive(bool active)

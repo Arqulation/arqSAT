@@ -14,6 +14,10 @@ speed, as arqPSX has. See `docs/ROADMAP.md`.
   `archive.h`, shared with arqPSX): `.cue/.bin`, `.ccd/.img`, `.iso`, `.mds`, `.ecm`, `.chd` and `.m3u`,
   also in a `.zip` or `.7z`, read in place or unpacked into RAM or storage as the Archives option says.
   CHD support uses libchdr (BSD-3-Clause), in `arqulators/deps/libchdr`.
+- The low-level CD block (`src/cdb_lle.c`, `src/cdbl_*.c`), which runs the CD block's own firmware,
+  is a C port of LysergicWarp's CD block emulator (BSD-3-Clause).
+- The ST-V arcade board (`src/stv.c`, `src/stvdb.inc`) is a C port of Mednafen 1.32.1's, as Beetle
+  Saturn carries it, with Beetle's port of MAME's 315-5881 decryption (`src/stv_5881.c`).
 
 ## Building
 
@@ -29,6 +33,13 @@ The core wants the BIOS for the disc's region in the frontend's system folder: `
 (Japan) or `mpr-17933.bin` (North America and Europe). The console's backup memory is the frontend's
 save file; a backup memory cartridge is kept as `<game>.bcr` in the save folder. Discs that came with
 a ROM cartridge need its dump (`mpr-18811-mx.ic1` or `mpr-19367-mx.ic1`) in the system folder.
+The low-level CD block needs `cdb105.bin`, `cdb106.bin` or `ygr022.bin` there, or MAME's
+`satcdb.zip` there or in `mame/bios`.
+
+ST-V games load as MAME's zips; a clone's zip finds the rest of its files in its parent's zip beside it.
+They need MAME's `stvbios.zip` in the system folder or `mame/bios`. Select inserts a coin, L3 is the
+test switch and R3 the service switch. The cabinet's settings are kept as `<game>.eep` in the save
+folder.
 
 ## Modes
 

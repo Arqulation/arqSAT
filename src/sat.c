@@ -15,6 +15,7 @@
 #include "cheat.h"
 #include "hlebios.h"
 #include "parts.h"
+#include "stv.h"
 #include "sh2.h"
 #include "sh2jit.h"
 
@@ -138,6 +139,23 @@ void satBusCs0(uint32_t A, uint32_t* DB, unsigned size, bool IsWrite, bool Burst
 			}
 		} else {
 			*DB = (*DB & 0xFFFF0000) | 0xFF00 | BackupRAM[(A >> 1) & 0x7FFF];
+		}
+		return;
+	}
+
+	// The ST-V's I/O chip: 64 byte registers on the odd addresses
+	if (A >= 0x00400000 && A <= 0x0040007F && stvGame) {
+		if (!SH2DMAHax) {
+			SH7095_mem_timestamp += 8;
+		} else {
+			*SH2DMAHax += 8;
+		}
+		if (IsWrite) {
+			if (size == 2 || (A & 1)) {
+				stvWriteIOGA((A >> 1) & 0x3F, *DB);
+			}
+		} else {
+			*DB = (*DB & 0xFFFF0000) | 0xFF00 | stvReadIOGA((A >> 1) & 0x3F);
 		}
 		return;
 	}
@@ -494,8 +512,11 @@ bool satInit(const uint8_t* bios, size_t biosSize, unsigned smpcArea, int cartTy
 {
 	// No BIOS: the built-in one.
 	hleBios = !bios;
-	if (bios && biosSize != 524288) {
+	if ((bios && biosSize != 524288) || (stvGame && !bios)) {
 		return false;
+	}
+	if (stvGame) {
+		cartType = CART_STV;
 	}
 	sh2Init(&CPU[0], 0, SS_EVENT_SH2_M_DMA, SCU_MSH2VectorFetch);
 	sh2Init(&CPU[1], 1, SS_EVENT_SH2_S_DMA, SCU_SSH2VectorFetch);
@@ -524,8 +545,10 @@ bool satInit(const uint8_t* bios, size_t biosSize, unsigned smpcArea, int cartTy
 	if (hleBios) {
 		hleBiosRom(BIOSROM);
 	}
+	// The ST-V's BIOS is in little-endian halfwords.
+	const unsigned hi = stvGame ? 1 : 0;
 	for (unsigned i = 0; bios && i < 262144; i++) {
-		BIOSROM[i] = (uint16_t) bios[i * 2] << 8 | bios[i * 2 + 1];
+		BIOSROM[i] = (uint16_t) bios[i * 2 + hi] << 8 | bios[i * 2 + (hi ^ 1)];
 	}
 
 	SCU_Init();

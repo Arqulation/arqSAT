@@ -16,6 +16,7 @@
 #include <time.h>
 
 #include "parts.h"
+#include "stv.h"
 #include "periph.h"
 #include "sh2.h"
 
@@ -198,8 +199,13 @@ void SMPC_Init(uint8_t area_code_arg, int32_t master_clock_arg)
 	SMPC_SetRTC(NULL, 0);
 }
 
+// On the ST-V the sound CPU's reset and run lines come from the I/O board (stv.c).
 static void TurnSoundCPUOn(void)
 {
+	if (stvGame) {
+		SoundCPUOn = true;
+		return;
+	}
 	SOUND_Reset68K();
 	SoundCPUOn = true;
 	SOUND_Set68KActive(true);
@@ -207,6 +213,10 @@ static void TurnSoundCPUOn(void)
 
 static void TurnSoundCPUOff(void)
 {
+	if (stvGame) {
+		SoundCPUOn = false;
+		return;
+	}
 	SOUND_Reset68K();
 	SoundCPUOn = false;
 	SOUND_Set68KActive(false);
@@ -279,6 +289,9 @@ int32_t SMPC_StartFrame(struct SatFrame* frame)
 	SMPC_ClockRatio = (1ULL << 32) * 4000000 * CurrentClockDivisor / MasterClock;
 	SOUND_SetClockRatio((1ULL << 32) * 11289600 * CurrentClockDivisor / MasterClock);
 	CDB_SetClockRatio((1ULL << 32) * 11289600 * CurrentClockDivisor / MasterClock);
+	if (stvGame) {
+		stvSetTSFreq((2 * (int64_t) MasterClock + CurrentClockDivisor) / (2 * CurrentClockDivisor));
+	}
 	return CurrentClockDivisor;
 }
 

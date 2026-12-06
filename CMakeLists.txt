@@ -51,6 +51,8 @@ add_library(arq_sat STATIC
 	src/sh2jit/x64/backend.c
 	src/periph.c
 	src/smpc.c
+	src/stv.c
+	src/stv_5881.c
 	src/state.c
 	src/vdp1.c
 	src/vdp1_gl.c
@@ -66,6 +68,7 @@ set_target_properties(arq_sat PROPERTIES C_VISIBILITY_PRESET hidden)
 # The SMPC, VDP1 and CD block coroutines fall through case labels on purpose (as in Mednafen).
 set_source_files_properties(src/cdb.c PROPERTIES COMPILE_OPTIONS "-Wno-implicit-fallthrough;-Wno-type-limits;-Wno-sign-compare")
 set_source_files_properties(src/periph.c src/smpc.c src/vdp1.c PROPERTIES COMPILE_OPTIONS -Wno-implicit-fallthrough)
+set_source_files_properties(src/stv.c PROPERTIES COMPILE_OPTIONS -Wno-missing-field-initializers)
 set_source_files_properties(deps/libco/libco.c PROPERTIES COMPILE_OPTIONS -Wno-parentheses)
 
 # The GPU renderer (src/vdp1_gl.c) draws with Arqulators' gfx, on Vulkan or GL, and its shaders are compiled

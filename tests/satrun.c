@@ -26,6 +26,7 @@
 #include "game.h"
 #include "parts.h"
 #include "cdb_lle.h"
+#include "stv.h"
 #include "periph.h"
 #include "sh2.h"
 #include "sh2jit.h"
@@ -311,6 +312,26 @@ static uint16_t padAt(int i)
 	return pad;
 }
 
+// SATRUN_PANEL=from-to:mask,...: the ST-V's test (4), service (8) and pause (10) switches over frames,
+// and coin (1), a coin a press.
+static void panelAt(int i)
+{
+	unsigned panel = 0;
+	for (const char* p = getenv("SATRUN_PANEL"); p && *p;) {
+		int from = 0, to = 0;
+		unsigned mask = 0;
+		if (sscanf(p, "%d-%d:%x", &from, &to, &mask) == 3 && i >= from && i <= to) {
+			panel |= mask;
+			if ((mask & 1) && i == from) {
+				stvInsertCoin();
+			}
+		}
+		p = strchr(p, ',');
+		p = p ? p + 1 : NULL;
+	}
+	stvSetPanel(panel & 0x1C);
+}
+
 // SATRUN_DEV=player:type,... (pad, 3dpad, mouse, wheel, mission, dmission, gun, keyboard, jpkeyboard, none) and
 // SATRUN_TAP=1, 2 or 12 (multitaps on those ports) set the controllers up.
 static void devicesSetUp(void)
@@ -436,6 +457,28 @@ static void dspFuzz(unsigned programs)
 	printf("%u DSP programs run\n", programs);
 }
 
+// An ST-V game's file from the first of SATRUN_STV's zips (colon-separated) that has it.
+static bool stvRead(void* ctx, const char* name, uint8_t* buffer, uint32_t size)
+{
+	char zips[4096];
+	snprintf(zips, sizeof zips, "%s", (const char*) ctx);
+	for (char* zip = strtok(zips, ":"); zip; zip = strtok(NULL, ":")) {
+		char cmd[8192];
+		snprintf(cmd, sizeof cmd, "unzip -p '%s' '%s' 2>/dev/null", zip, name);
+		FILE* f = popen(cmd, "r");
+		if (!f) {
+			continue;
+		}
+		const size_t got = fread(buffer, 1, size, f);
+		pclose(f);
+		if (got == size) {
+			return true;
+		}
+	}
+	fprintf(stderr, "SATRUN_STV: no %s of %u bytes\n", name, size);
+	return false;
+}
+
 int main(int argc, char** argv)
 {
 	if (argc < 3) {
@@ -491,6 +534,30 @@ int main(int argc, char** argv)
 	}
 	if (getenv("SATRUN_PARK")) {
 		sh2IdleOn = atoi(getenv("SATRUN_PARK"));
+	}
+	// SATRUN_STV=zip[:parent zip]: an ST-V board with the game SATRUN_STVGAME names (part of its
+	// title), or with an empty slot for SATRUN_STV=none. The BIOS is then an ST-V one.
+	if (getenv("SATRUN_STV")) {
+		const struct StvGame* g = NULL;
+		if (strcmp(getenv("SATRUN_STV"), "none")) {
+			size_t count;
+			const struct StvGame* games = stvGames(&count);
+			const char* want = getenv("SATRUN_STVGAME") ? getenv("SATRUN_STVGAME") : "";
+			for (size_t i = 0; i < count && !g; i++) {
+				if (strstr(games[i].name, want)) {
+					g = &games[i];
+				}
+			}
+			if (!g) {
+				fprintf(stderr, "SATRUN_STVGAME: no such game\n");
+				return 1;
+			}
+		}
+		if (!stvLoad(g, stvRead, getenv("SATRUN_STV"))) {
+			return 1;
+		}
+		area = stvGame->area;
+		printf("ST-V: %s, area %x\n", stvGame->name, area);
 	}
 	// SATRUN_CDB: a command whose output is the CD block's firmware (unzip -p satcdb.zip cdb105.bin):
 	// the low-level CD block.
@@ -688,6 +755,9 @@ int main(int argc, char** argv)
 		}
 		satTraceBus = (i == traceAt);
 		SMPC_SetPad(0, padAt(i));
+		if (stvGame) {
+			panelAt(i);
+		}
 		inputAt(i);
 		f.pixels = pixels;
 		f.lineWidths = lineWidths;
@@ -769,21 +839,42 @@ int main(int argc, char** argv)
 		fwrite(&sizes[1], 4, 1, wav);
 		fclose(wav);
 	}
+	// SATRUN_DUMP=path: the state after the last frame, for SATRUN_LOAD or a comparison.
+	if (getenv("SATRUN_DUMP")) {
+		struct StateMem count = { NULL, 0, 0, false };
+		satStateAction(&count, false);
+		struct StateMem dump = { malloc(count.pos), count.pos, 0, false };
+		satStateAction(&dump, false);
+		FILE* out = fopen(getenv("SATRUN_DUMP"), "wb");
+		if (out) {
+			fwrite(dump.data, 1, dump.len, out);
+			fclose(out);
+		}
+		free(dump.data);
+	}
 	if (state.data) {
 		state.pos = 0;
 		if (!satStateAction(&state, true)) {
 			printf("state load failed\n");
 			return 1;
 		}
-		int same = 0;
+		int same = 0, first = 0;
 		for (int i = stateAt + 1; i <= frames; i++) {
 			SMPC_SetPad(0, padAt(i));
+			if (stvGame) {
+				panelAt(i);
+			}
 			f.pixels = pixels;
 			f.lineWidths = lineWidths;
 			satEmulateFrame(&f);
-			same += hashPicture(&f) == hashes[i];
+			if (hashPicture(&f) == hashes[i]) {
+				same++;
+			} else if (!first) {
+				first = i;
+			}
 		}
-		printf("after loading the state: %d of %d frames the same\n", same, frames - stateAt);
+		printf("after loading the state: %d of %d frames the same", same, frames - stateAt);
+		printf(first ? ", the first different %d\n" : "\n", first);
 	}
 	double s = (t1.tv_sec - t0.tv_sec) + (t1.tv_nsec - t0.tv_nsec) / 1e9;
 	if (getenv("SATRUN_PMU")) {

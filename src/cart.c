@@ -12,10 +12,11 @@
  *   GNU General Public License as published by the Free Software Foundation; either version 2 of the
  *   License, or (at your option) any later version.
  *
- * Not ported: the Action Replay, ST-V and bootable ROM cartridges. */
+ * Not ported: the Action Replay and bootable ROM cartridges. The ST-V's is in stv.c. */
 #include <stdlib.h>
 
 #include "parts.h"
+#include "stv.h"
 
 typedef void (*CartRW)(uint32_t A, uint16_t* DB);
 
@@ -241,6 +242,11 @@ static void CS1RAM_Init(void)
 	CartState = CS1RAM_State;
 }
 
+void CART_MapCS01(uint32_t Astart, uint32_t Aend, CartRW r16, CartRW w8, CartRW w16)
+{
+	CS01_SetRW8W16(Astart, Aend, r16, w8, w16);
+}
+
 // ---- The slot
 
 void CART_Init(int type, const uint8_t* rom, size_t romSize)
@@ -270,6 +276,11 @@ void CART_Init(int type, const uint8_t* rom, size_t romSize)
 		break;
 	case CART_CS1RAM_16M:
 		CS1RAM_Init();
+		break;
+	case CART_STV:
+		stvCartInit();
+		CartReset = stvReset;
+		CartState = stvStateAction;
 		break;
 	}
 }

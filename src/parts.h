@@ -163,6 +163,7 @@ bool CDB_Ready(void);
 void SOUND_Init(void);
 void SOUND_Reset(bool powering_up);
 void SOUND_Reset68K(void);
+void SOUND_ResetSCSP(void);
 void SOUND_Set68KActive(bool active);
 uint16_t SOUND_Read16(uint32_t A);
 void SOUND_Write8(uint32_t A, uint8_t V);
@@ -188,8 +189,10 @@ enum {
 	CART_ROM_18811 = 0x300,  // 2 MiB ROM, mpr-18811-mx.ic1
 	CART_ROM_19367 = 0x301,  // 2 MiB ROM, mpr-19367-mx.ic1
 	CART_CS1RAM_16M = 0x500,
+	CART_STV = 0x600,
 };
 void CART_Init(int type, const uint8_t* rom, size_t romSize);
+void CART_MapCS01(uint32_t Astart, uint32_t Aend, void (*r16)(uint32_t A, uint16_t* DB), void (*w8)(uint32_t A, uint16_t* DB), void (*w16)(uint32_t A, uint16_t* DB));
 int CART_Type(void);
 uint8_t* CART_BackupMemory(size_t* size);
 bool CART_GetClearNVDirty(void);
