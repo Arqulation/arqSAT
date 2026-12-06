@@ -172,6 +172,9 @@ void SOUND_StateAction(struct StateMem* sm, bool load);
 enum {
 	CART_NONE = 0x000,
 	CART_BACKUP_MEM = 0x100,
+	CART_BACKUP_MEM_1M = 0x101,
+	CART_BACKUP_MEM_2M = 0x102,
+	CART_BACKUP_MEM_4M = 0x103,
 	CART_EXTRAM_1M = 0x200,
 	CART_EXTRAM_4M = 0x201,
 	CART_ROM_18811 = 0x300,  // 2 MiB ROM, mpr-18811-mx.ic1

@@ -8,8 +8,10 @@
 #include <string.h>
 #include <strings.h>
 #include <time.h>
+#include <dirent.h>
 
 #include "archive.h"
+#include "bup.h"
 #include "cheat.h"
 #include "controls.h"
 #include "disc.h"
@@ -52,6 +54,8 @@ static int discs, discIndex;
 static bool trayOpen;
 static struct SatGame game;
 static int cartFlushCountdown;
+// The console's backup memory kept by the core, in one file for every game.
+static bool sharedSystem;
 
 // The emulator draws into this (up to 704x576), the frontend gets out (lines widened to one width).
 static uint32_t* pixels;
@@ -162,6 +166,7 @@ static struct retro_core_option_v2_category categories[] = {
 	{ "system", "System", "The console, its cartridge and BIOS settings." },
 	{ "video", "Video", "The picture." },
 	{ "input", "Input", "The controllers." },
+	{ "saves", "Saves", "Backup memory and save files." },
 	{ NULL, NULL, NULL },
 };
 
@@ -178,7 +183,7 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 	{ "arq_sat_region", "System Region", NULL, "Auto takes the disc's. Applies when a game next starts.",
 		NULL, "system", CHOICES({ "Auto", NULL }, { "Japan", NULL }, { "North America", NULL }, { "Europe", NULL }), "Auto" },
 	{ "arq_sat_cart", "Cartridge", NULL, "Auto gives a game the cartridge it's known to need, else backup memory. Applies when a game next starts.",
-		NULL, "system", CHOICES({ "Auto", NULL }, { "None", NULL }, { "Backup Memory", NULL }, { "1 MB RAM", NULL }, { "4 MB RAM", NULL }), "Auto" },
+		NULL, "system", CHOICES({ "Auto", NULL }, { "None", NULL }, { "Backup Memory", NULL }, { "1 MB RAM", NULL }, { "4 MB RAM", NULL }, { "16 MB RAM", NULL }), "Auto" },
 	{ "arq_sat_language", "BIOS Language", NULL, "Set with the clock, from the host's, when a game starts.",
 		NULL, "system", CHOICES({ "English", NULL }, { "German", NULL }, { "French", NULL }, { "Spanish", NULL }, { "Italian", NULL }, { "Japanese", NULL }), "English" },
 	{ "arq_sat_renderer", "Renderer", NULL,
@@ -217,6 +222,24 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"1 Frame shows each picture a frame later, so the CPU doesn't wait for the backgrounds to finish drawing: "
 		"faster where they're heavy, at a frame more lag. Software renderer only.",
 		NULL, "video", CHOICES({ "Off", NULL }, { "1 Frame", NULL }), "Off" },
+	{ "arq_sat_backup_size", "Backup Cartridge Size", NULL,
+		"The backup memory cartridge's size. Each size keeps its own file. Applies when a game next starts.",
+		NULL, "saves", CHOICES({ "512 KB", NULL }, { "1 MB", NULL }, { "2 MB", NULL }, { "4 MB", NULL }), "512 KB" },
+	{ "arq_sat_shared_system", "Shared System Memory", NULL,
+		"On keeps the console's own backup memory in one file for every game, arqSAT.bkr in the saves folder, "
+		"instead of each game's save file. Applies when a game next starts.",
+		NULL, "saves", CHOICES({ "Off", NULL }, { "On", NULL }), "Off" },
+	{ "arq_sat_shared_cart", "Shared Cartridge Memory", NULL,
+		"On keeps the backup cartridge in one file for every game, arqSAT.bcr in the saves folder, instead of "
+		"one for each game. Applies when a game next starts.",
+		NULL, "saves", CHOICES({ "Off", NULL }, { "On", NULL }), "Off" },
+	{ "arq_sat_export_saves", "Export Saves", NULL,
+		"On writes each save as a .BUP file, when it changes, to arqSAT/Export in the saves folder.",
+		NULL, "saves", CHOICES({ "Off", NULL }, { "On", NULL }), "Off" },
+	{ "arq_sat_import_saves", "Import Saves", NULL,
+		"On adds the .BUP saves in arqSAT/Import in the saves folder when a game starts, those whose names "
+		"aren't in backup memory yet: to the console's memory, or the cartridge's when it's full.",
+		NULL, "saves", CHOICES({ "Off", NULL }, { "On", NULL }), "Off" },
 	{ "arq_sat_multitap_1", "Multitap (Port 1)", NULL, "Six players on the first port. Applies when a game next starts.",
 		NULL, "input", CHOICES({ "Off", NULL }, { "On", NULL }), "Off" },
 	{ "arq_sat_multitap_2", "Multitap (Port 2)", NULL, "Six players on the second port. Applies when a game next starts.",
@@ -387,25 +410,32 @@ static void applyVideoOptions(void)
 	}
 }
 
-// The cartridge's backup memory to and from <saves>/<game>.bcr.
-static void cartBackupPath(void)
+// <saves>/name, or "" without a saves folder.
+static void savesPath(char* path, size_t room, const char* name)
 {
 	const char* dir = NULL;
-	cartPath[0] = 0;
-	if (!environ_cb(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &dir) || !dir) {
-		return;
+	if (!environ_cb(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &dir) || !dir || snprintf(path, room, "%s/%s", dir, name) >= (int) room) {
+		path[0] = 0;
 	}
+}
+
+// The cartridge's backup memory to and from <saves>/<game>.bcr (<game>.1mb.bcr and so on for the larger
+// ones), or arqSAT.bcr when it's shared.
+static void cartBackupPath(void)
+{
+	static const char* const sizes[] = { "", ".1mb", ".2mb", ".4mb" };
+	const int type = CART_Type();
+	const char* size = type >= CART_BACKUP_MEM && type <= CART_BACKUP_MEM_4M ? sizes[type - CART_BACKUP_MEM] : "";
+	char name[1024];
 	const char* base = strrchr(gamePath, '/');
-	base = base ? base + 1 : gamePath;
-	if (snprintf(cartPath, sizeof(cartPath), "%s/%s", dir, base) >= (int) sizeof(cartPath)) {
-		cartPath[0] = 0;
-		return;
-	}
-	char* dot = strrchr(cartPath, '.');
-	if (dot && dot > strrchr(cartPath, '/')) {
+	snprintf(name, sizeof(name), "%s", optionOn("arq_sat_shared_cart", "On") ? "arqSAT" : base ? base + 1 : gamePath);
+	char* dot = strrchr(name, '.');
+	if (dot && !optionOn("arq_sat_shared_cart", "On")) {
 		*dot = 0;
 	}
-	strncat(cartPath, ".bcr", sizeof(cartPath) - strlen(cartPath) - 1);
+	strncat(name, size, sizeof(name) - strlen(name) - 1);
+	strncat(name, ".bcr", sizeof(name) - strlen(name) - 1);
+	savesPath(cartPath, sizeof(cartPath), name);
 }
 
 static void cartBackupLoad(void)
@@ -434,6 +464,145 @@ static void cartBackupSave(void)
 	if (f) {
 		fwrite(mem, 1, size, f);
 		fclose(f);
+	}
+}
+
+// The console's own backup memory, shared: <saves>/arqSAT.bkr.
+static void systemBackupLoad(void)
+{
+	char path[4096];
+	size_t n;
+	savesPath(path, sizeof(path), "arqSAT.bkr");
+	uint8_t* data = path[0] ? readFile(path, &n) : NULL;
+	if (data && n == sizeof(BackupRAM)) {
+		memcpy(BackupRAM, data, n);
+	}
+	free(data);
+}
+
+static void systemBackupSave(void)
+{
+	char path[4096];
+	savesPath(path, sizeof(path), "arqSAT.bkr");
+	FILE* f = path[0] ? fopen(path, "wb") : NULL;
+	if (f) {
+		fwrite(BackupRAM, 1, sizeof(BackupRAM), f);
+		fclose(f);
+	}
+}
+
+// <saves>/arqSAT/folder (made), or "".
+static void savesFolder(char* path, size_t room, const char* folder)
+{
+	char name[256];
+	savesPath(path, room, "arqSAT");
+	if (path[0]) {
+		mkdir(path, 0755);
+		snprintf(name, sizeof(name), "arqSAT/%s", folder);
+		savesPath(path, room, name);
+		mkdir(path, 0755);
+	}
+}
+
+// Each save to <saves>/arqSAT/Export/<memory>/<save's name>.BUP, where it differs from what's there.
+static void exportOne(const struct BupFile* f, void* folder)
+{
+	char name[16], path[4200];
+	size_t i = 0;
+	for (; i < 11 && f->name[i]; i++) {
+		const char c = f->name[i];
+		name[i] = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' ? c : '_';
+	}
+	name[i] = 0;
+	snprintf(path, sizeof(path), "%s/%s.BUP", (const char*) folder, i ? name : "_");
+	uint8_t* file = NULL;
+	const size_t n = bupToFile(f, &file);
+	size_t had;
+	uint8_t* old = readFile(path, &had);
+	if (n && (!old || had != n || memcmp(old, file, n))) {
+		FILE* out = fopen(path, "wb");
+		if (out) {
+			fwrite(file, 1, n, out);
+			fclose(out);
+		}
+	}
+	free(old);
+	free(file);
+}
+
+static void exportSaves(void)
+{
+	char path[4096];
+	savesFolder(path, sizeof(path), "Export");
+	if (!path[0]) {
+		return;
+	}
+	char folder[4200];
+	snprintf(folder, sizeof(folder), "%s/System", path);
+	mkdir(folder, 0755);
+	bupList(BackupRAM, sizeof(BackupRAM), exportOne, folder);
+	size_t size;
+	uint8_t* cart = CART_BackupMemory(&size);
+	if (cart) {
+		snprintf(folder, sizeof(folder), "%s/Cartridge", path);
+		mkdir(folder, 0755);
+		bupList(cart, size, exportOne, folder);
+	}
+}
+
+// The saves in <saves>/arqSAT/Import whose names aren't in backup memory, added to it.
+static void importSaves(void)
+{
+	char path[4096];
+	savesFolder(path, sizeof(path), "Import");
+	DIR* dir = path[0] ? opendir(path) : NULL;
+	if (!dir) {
+		return;
+	}
+	size_t cartSize;
+	uint8_t* cart = CART_BackupMemory(&cartSize);
+	int added = 0, full = 0;
+	for (struct dirent* e; (e = readdir(dir));) {
+		char file[4400];
+		size_t n;
+		struct BupFile f;
+		snprintf(file, sizeof(file), "%s/%s", path, e->d_name);
+		uint8_t* data = e->d_name[0] != '.' ? readFile(file, &n) : NULL;
+		if (data && bupFromFile(data, n, &f) && f.name[0] && !bupHas(BackupRAM, sizeof(BackupRAM), f.name) &&
+		    !(cart && bupHas(cart, cartSize, f.name))) {
+			if (bupAdd(BackupRAM, sizeof(BackupRAM), &f)) {
+				BackupRAM_Dirty = true;
+				added++;
+			} else if (cart && bupAdd(cart, cartSize, &f)) {
+				added++;
+			} else {
+				full++;
+			}
+		}
+		free(data);
+	}
+	closedir(dir);
+	if (added || full) {
+		char text[128];
+		snprintf(text, sizeof(text), full ? "Imported %d saves (%d didn't fit)" : "Imported %d saves", added, full);
+		struct retro_message message = { text, 300 };
+		environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+		cartBackupSave();
+		if (sharedSystem) {
+			systemBackupSave();
+		}
+	}
+}
+
+// What changed in backup memory, written out.
+static void savesWritten(void)
+{
+	cartBackupSave();
+	if (sharedSystem) {
+		systemBackupSave();
+	}
+	if (optionOn("arq_sat_export_saves", "On")) {
+		exportSaves();
 	}
 }
 
@@ -679,6 +848,12 @@ bool retro_load_game(const struct retro_game_info* info)
 		cart = CART_EXTRAM_1M;
 	} else if (c && !strcmp(c, "4 MB RAM")) {
 		cart = CART_EXTRAM_4M;
+	} else if (c && !strcmp(c, "16 MB RAM")) {
+		cart = CART_CS1RAM_16M;
+	}
+	if (cart == CART_BACKUP_MEM) {
+		const int mb = optionNumber("arq_sat_backup_size", 512);
+		cart += mb == 4 ? 3 : mb == 2 ? 2 : mb == 1 ? 1 : 0;
 	}
 	size_t romSize = 0;
 	uint8_t* rom = NULL;
@@ -715,6 +890,14 @@ bool retro_load_game(const struct retro_game_info* info)
 	CDB_SetDisc(false, disc);
 	cartBackupPath();
 	cartBackupLoad();
+	sharedSystem = optionOn("arq_sat_shared_system", "On");
+	if (sharedSystem) {
+		systemBackupLoad();
+	}
+	if (optionOn("arq_sat_import_saves", "On")) {
+		importSaves();
+	}
+	BackupRAM_Dirty = false;
 	applyVideoOptions();
 	// The picture's buffers, for the OpenGL renderer's resolution when the frontend gives a context.
 	glScale = 1;
@@ -777,7 +960,7 @@ void retro_unload_game(void)
 	if (!loaded) {
 		return;
 	}
-	cartBackupSave();
+	savesWritten();
 	satMidFrameInput = NULL;
 	if (rotation) {
 		rotation = 0;
@@ -919,11 +1102,13 @@ void retro_run(void)
 	if (f.soundFrames > 0) {
 		audio_batch_cb(sound, f.soundFrames);
 	}
-	// The cartridge's backup memory written out a few seconds after it last changed.
-	if (CART_GetClearNVDirty()) {
+	// Backup memory written out a few seconds after it last changed.
+	const bool systemChanged = BackupRAM_Dirty;
+	BackupRAM_Dirty = false;
+	if (CART_GetClearNVDirty() || systemChanged) {
 		cartFlushCountdown = 180;
 	} else if (cartFlushCountdown && !--cartFlushCountdown) {
-		cartBackupSave();
+		savesWritten();
 	}
 }
 
@@ -998,7 +1183,7 @@ void* retro_get_memory_data(unsigned id)
 {
 	switch (id) {
 	case RETRO_MEMORY_SAVE_RAM:
-		return BackupRAM;
+		return sharedSystem ? NULL : BackupRAM;
 	case RETRO_MEMORY_SYSTEM_RAM:
 		return WorkRAMH;
 	}
@@ -1009,7 +1194,7 @@ size_t retro_get_memory_size(unsigned id)
 {
 	switch (id) {
 	case RETRO_MEMORY_SAVE_RAM:
-		return sizeof(BackupRAM);
+		return sharedSystem ? 0 : sizeof(BackupRAM);
 	case RETRO_MEMORY_SYSTEM_RAM:
 		return sizeof(WorkRAMH);
 	}

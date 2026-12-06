@@ -69,24 +69,26 @@ static void CS2M_SetRW8W16(uint8_t Ostart, uint8_t Oend, CartRW r16, CartRW w8, 
 	}
 }
 
-// ---- Backup memory (512 KiB, on the odd bytes)
+// ---- Backup memory (512 KiB, or 1, 2 or 4 MiB, on the odd bytes)
 
-static uint8_t ExtBackupRAM[0x80000];
+static uint8_t Cart_ID;
+static uint8_t ExtBackupRAM[0x400000];
+static size_t ExtBackupRAM_Size = 0x80000;
 static bool ExtBackupRAM_Dirty;
 
 // (Mednafen TODO: check mirroring.)
 static void ExtBackupRAM_Read16(uint32_t A, uint16_t* DB)
 {
-	uint8_t* const ptr = ExtBackupRAM + ((A >> 1) & 0x7FFFF);
+	uint8_t* const ptr = ExtBackupRAM + ((A >> 1) & (ExtBackupRAM_Size - 1));
 	*DB = (*ptr << 0) | 0xFF00;
 	if ((A & ~1) == 0x04FFFFFE) {
-		*DB = 0x21;
+		*DB = Cart_ID;
 	}
 }
 
 static void ExtBackupRAM_Write(uint32_t A, uint16_t* DB)
 {
-	uint8_t* const ptr = ExtBackupRAM + ((A >> 1) & 0x7FFFF);
+	uint8_t* const ptr = ExtBackupRAM + ((A >> 1) & (ExtBackupRAM_Size - 1));
 	if (A & 1) {
 		if (*ptr != (uint8_t) *DB) {
 			ExtBackupRAM_Dirty = true;
@@ -97,17 +99,21 @@ static void ExtBackupRAM_Write(uint32_t A, uint16_t* DB)
 
 static void ExtBackupRAM_State(struct StateMem* sm, bool load)
 {
-	STATE_VAR(sm, load, ExtBackupRAM);
+	stateBytes(sm, load, ExtBackupRAM, ExtBackupRAM_Size);
 	if (load) {
 		ExtBackupRAM_Dirty = true;
 	}
 }
 
-static void Backup_Init(void)
+// The ID 0x21 + log2(size / 512 KiB), and the format header over the first block (1 KiB on the
+// largest, else 512 bytes).
+static void Backup_Init(unsigned size)
 {
 	static const uint8_t init[0x10] = { 0x42, 0x61, 0x63, 0x6B, 0x55, 0x70, 0x52, 0x61, 0x6D, 0x20, 0x46, 0x6F, 0x72, 0x6D, 0x61, 0x74 };
+	ExtBackupRAM_Size = (size_t) 0x80000 << size;
+	Cart_ID = 0x21 + size;
 	memset(ExtBackupRAM, 0x00, sizeof(ExtBackupRAM));
-	for (unsigned i = 0; i < 0x200; i += 0x10) {
+	for (unsigned i = 0; i < (size == 3 ? 0x400u : 0x200u); i += 0x10) {
 		memcpy(ExtBackupRAM + i, init, 0x10);
 	}
 	ExtBackupRAM_Dirty = false;
@@ -119,7 +125,6 @@ static void Backup_Init(void)
 
 static uint16_t ExtRAM[0x200000];
 static size_t ExtRAM_Mask;
-static uint8_t Cart_ID;
 
 static INLINE void ExtRAM_RW(uint32_t A, uint16_t* DB, unsigned size, bool IsWrite)
 {
@@ -250,7 +255,10 @@ void CART_Init(int type, const uint8_t* rom, size_t romSize)
 		CartType = CART_NONE;
 		break;
 	case CART_BACKUP_MEM:
-		Backup_Init();
+	case CART_BACKUP_MEM_1M:
+	case CART_BACKUP_MEM_2M:
+	case CART_BACKUP_MEM_4M:
+		Backup_Init(type - CART_BACKUP_MEM);
 		break;
 	case CART_EXTRAM_1M:
 	case CART_EXTRAM_4M:
@@ -291,8 +299,9 @@ void CART_AdjustTS(int32_t delta)
 
 uint8_t* CART_BackupMemory(size_t* size)
 {
-	*size = CartType == CART_BACKUP_MEM ? sizeof(ExtBackupRAM) : 0;
-	return CartType == CART_BACKUP_MEM ? ExtBackupRAM : NULL;
+	const bool backup = CartType >= CART_BACKUP_MEM && CartType <= CART_BACKUP_MEM_4M;
+	*size = backup ? ExtBackupRAM_Size : 0;
+	return backup ? ExtBackupRAM : NULL;
 }
 
 bool CART_GetClearNVDirty(void)
