@@ -6,7 +6,7 @@ layout(location = 1) in float aLine; // the line's row in params
 layout(set = 0, binding = 5) uniform sampler2D params;  // R32F, a line's 32 values a row
 layout(push_constant) uniform Compose {
 	vec2 size;
-	int scale;
+	int scale, fine;
 } u;
 layout(location = 0) out vec2 vPix;
 layout(location = 1) flat out vec4 p0;

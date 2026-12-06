@@ -11,6 +11,18 @@ layout(location = 1) in vec3 vG;
 layout(location = 2) flat in ivec4 vMode;
 layout(location = 3) flat in ivec4 vClip;
 layout(location = 0) out uint o;
+#ifdef FINE
+// What the shading's rounding took off a channel, in eighths of a step (bits 7 to 15, each plus 4), bit 6
+// set, and the word's low 6 bits to check it by; 0 where there's none.
+layout(location = 1) out uint lost;
+
+int rounding(int pix) {
+	vec3 e = vec3(pix & 31, (pix >> 5) & 31, (pix >> 10) & 31) + vG - 16.0;
+	ivec3 q = clamp(ivec3(floor((e - floor(e + 0.5)) * 8.0 + 0.5)), -4, 3);
+	q *= ivec3(greaterThanEqual(e, vec3(-0.5))) * ivec3(lessThan(e, vec3(31.5)));
+	return 64 | ((q.r + 4) << 7) | ((q.g + 4) << 10) | ((q.b + 4) << 13);
+}
+#endif
 
 int gouraud(int pix) {
 	ivec3 g = ivec3(floor(vG + 0.5));
@@ -31,7 +43,7 @@ void main() {
 	if ((flags & 2) != 0 && ((n.x ^ n.y) & 1) != 0) {
 		discard;
 	}
-	int pix = vMode.y;
+	int pix = vMode.y, fine = 0;
 	if ((flags & 1) != 0) {
 		uint t = texelFetch(atlas, ivec2(floor(vUv)), 0).r;
 		if ((t & 0x10000u) != 0u) {
@@ -62,6 +74,9 @@ void main() {
 		}
 	} else {
 		if (gour) {
+#ifdef FINE
+			fine = halfFg ? 0 : rounding(pix);
+#endif
 			pix = gouraud(pix);
 		}
 		if (halfFg) {
@@ -72,9 +87,13 @@ void main() {
 		int bg = int(texelFetch(back, ivec2(gl_FragCoord.xy), 0).r);
 		if ((flags & 32) == 0 && (pix & bg & 0x8000) != 0) {
 			pix = ((pix + bg) - ((pix ^ bg) & 0x8421)) >> 1;
+			fine = 0;
 		} else if (((n.x ^ n.y) & 1) != 0) {
 			discard;
 		}
 	}
 	o = uint(pix & 0xFFFF);
+#ifdef FINE
+	lost = fine != 0 ? uint(fine | (pix & 63)) : 0u;
+#endif
 }

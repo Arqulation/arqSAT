@@ -18,6 +18,7 @@
 #include "vdp1points.frag.h"
 #include "vdp1points.vert.h"
 #include "fetch_vdp1points.frag.h"
+#include "fine_vdp1.frag.h"
 #include "vdp1resolve.frag.h"
 #include "wide_vdp1lines.comp.h"
 #include "wide_vdp1resolve.frag.h"
@@ -37,6 +38,11 @@ static struct {
 	// buffer, and the sprites' textures (R32UI).
 	GfxTexture *fb[2], *back, *atlasTex;
 	GfxProgram* program;
+	// Fine shading: beside each frame buffer, what Gouraud shading's rounding took off its words
+	// (fine_vdp1.frag), for the GPU's mixing to put back.
+	bool fine, fineFailed;
+	GfxTexture* lost[2];
+	GfxProgram* fineProgram;
 	// The commands not drawn yet: their vertices, all into one frame buffer.
 	float* verts;
 	int nverts, batchWhich;
@@ -281,13 +287,13 @@ void vdp1GlShutdown(void)
 {
 	if (D) {
 		passOff();
-		GfxTexture* textures[] = { G.fb[0], G.fb[1], G.back, G.atlasTex, C.texA, C.texB, C.texPal, C.texMix, C.texParams, C.texRA, C.texRB, P.tex, T.tex };
+		GfxTexture* textures[] = { G.fb[0], G.fb[1], G.lost[0], G.lost[1], G.back, G.atlasTex, C.texA, C.texB, C.texPal, C.texMix, C.texParams, C.texRA, C.texRB, P.tex, T.tex };
 		for (size_t i = 0; i < sizeof textures / sizeof *textures; i++) {
 			if (textures[i]) {
 				gfxDestroyTexture(D, textures[i]);
 			}
 		}
-		GfxProgram* programs[] = { G.program, C.program, P.program, X.stepper, X.points, X.fetching, X.resolve };
+		GfxProgram* programs[] = { G.program, G.fineProgram, C.program, P.program, X.stepper, X.points, X.fetching, X.resolve };
 		for (size_t i = 0; i < sizeof programs / sizeof *programs; i++) {
 			if (programs[i]) {
 				gfxDestroyProgram(D, programs[i]);
@@ -323,7 +329,9 @@ void vdp1GlShutdown(void)
 	free(G.cpuFb[0]);
 	free(G.cpuFb[1]);
 	free(G.cpuBack);
+	const bool fine = G.fine;
 	memset(&G, 0, sizeof G);
+	G.fine = fine;
 	G.shown = 1;
 	G.open = -1;
 	D = NULL;
@@ -339,6 +347,43 @@ int vdp1GlScale(void)
 	return G.scale;
 }
 
+// Whether fine shading is on, with its textures and program made the first time.
+static bool fineOn(void)
+{
+	if (!G.fine || G.fineFailed || G.cpu || X.on) {
+		return false;
+	}
+	if (!G.fineProgram) {
+		G.fineFailed = true;
+		const int w = FB_W * G.scale, h = FB_H * G.scale;
+		G.fineProgram = gfxCreateProgram(D, &(struct GfxProgramInfo) { .vertex = GFX_CODE(vdp1_vert), .fragment = GFX_CODE(fine_vdp1_frag),
+		                                                                .bindings = { GFX_BIND_TEXTURE, GFX_BIND_TEXTURE },
+		                                                                .constantBytes = sizeof(float), .name = "arqSAT VDP1 fine shading" });
+		for (int i = 0; i < 2; i++) {
+			G.lost[i] = texture(w, h, GFX_FORMAT_R16UI, GFX_TEXTURE_TARGET | GFX_TEXTURE_SAMPLED);
+			if (G.lost[i]) {
+				gfxClearTexture(D, G.lost[i], (const float[4]) { 0, 0, 0, 0 });
+			}
+		}
+		if (!G.fineProgram || !G.lost[0] || !G.lost[1]) {
+			fprintf(stderr, "arqSAT: fine shading: %s\n", gfxError(D));
+			return false;
+		}
+		G.fineFailed = false;
+	}
+	return true;
+}
+
+void vdp1GlSetFineShading(bool on)
+{
+	if (on != G.fine) {
+		if (D) {
+			passOff();
+		}
+		G.fine = on;
+	}
+}
+
 // From here on drawing into frame buffer `which`: its pass open (what's drawn into the displayed one has to
 // be read back again).
 static void passOn(int which)
@@ -351,7 +396,7 @@ static void passOn(int which)
 	}
 	passOff();
 	const int w = FB_W * G.scale, h = FB_H * G.scale;
-	gfxBeginPass(D, &(struct GfxPass) { .colors = { { G.fb[which], GFX_LOAD, false, { 0 } } } });
+	gfxBeginPass(D, &(struct GfxPass) { .colors = { { G.fb[which], GFX_LOAD, false, { 0 } }, { fineOn() ? G.lost[which] : NULL, GFX_LOAD, false, { 0 } } } });
 	gfxViewport(D, 0, 0, (float) w, (float) h);
 	gfxScissor(D, 0, 0, w, h);
 	G.open = which;
@@ -395,7 +440,7 @@ static void flush(void)
 	float* to = gfxStream(D, bytes, 4, &ref);
 	if (to) {
 		memcpy(to, G.verts, bytes);
-		gfxUse(D, G.program, &drawState);
+		gfxUse(D, fineOn() ? G.fineProgram : G.program, &drawState);
 		gfxBindTexture(D, 0, G.atlasTex, (struct GfxSampler) { 0 });
 		gfxBindTexture(D, 1, G.back, (struct GfxSampler) { 0 });
 		float const scale = (float) G.scale;
@@ -452,6 +497,9 @@ void vdp1GlUpload(int which, const uint16_t* fb)
 		gfxUploadTexture(D, G.fb[which], 0, y * s, FB_W * s, s, row, 0);
 	}
 	free(row);
+	if (G.lost[which]) {
+		gfxClearTexture(D, G.lost[which], (const float[4]) { 0, 0, 0, 0 });
+	}
 	if (which == G.shown) {
 		G.readStale = true;
 	}
@@ -477,6 +525,9 @@ void vdp1GlErase(int which, int x0, int y0, int x1, int y1, uint16_t word)
 	}
 	passOn(which);
 	gfxClearRect(D, 0, x0 * s, y0 * s, (x1 - x0) * s, (y1 - y0 + 1) * s, (const float[4]) { (float) word, 0, 0, 0 });
+	if (fineOn()) {
+		gfxClearRect(D, 1, x0 * s, y0 * s, (x1 - x0) * s, (y1 - y0 + 1) * s, (const float[4]) { 0, 0, 0, 0 });
+	}
 }
 
 void vdp1GlPoke(int which, int x, int y, uint16_t word)
@@ -1116,8 +1167,9 @@ bool vdp2GlCompose(const struct Vdp2Compose* c, int w, int h, GfxTexture* target
 		C.failed = true;
 		C.program = gfxCreateProgram(D, &(struct GfxProgramInfo) { .vertex = GFX_CODE(compose_vert), .fragment = GFX_CODE(compose_frag),
 		                                                          .bindings = { GFX_BIND_TEXTURE, GFX_BIND_TEXTURE, GFX_BIND_TEXTURE, GFX_BIND_TEXTURE,
-		                                                                        GFX_BIND_TEXTURE, GFX_BIND_TEXTURE, GFX_BIND_TEXTURE, GFX_BIND_TEXTURE },
-		                                                          .constantBytes = 12, .name = "arqSAT VDP2 mixing" });
+		                                                                        GFX_BIND_TEXTURE, GFX_BIND_TEXTURE, GFX_BIND_TEXTURE, GFX_BIND_TEXTURE,
+		                                                                        GFX_BIND_TEXTURE },
+		                                                          .constantBytes = 16, .name = "arqSAT VDP2 mixing" });
 		C.texA = texture(COMPOSE_WIDTH, 5 * COMPOSE_LINES, GFX_FORMAT_RGBA8, GFX_TEXTURE_SAMPLED);
 		C.texB = texture(COMPOSE_WIDTH, 5 * COMPOSE_LINES, GFX_FORMAT_RGBA8, GFX_TEXTURE_SAMPLED);
 		C.texPal = texture(2048, COMPOSE_PALETTES, GFX_FORMAT_RGBA8, GFX_TEXTURE_SAMPLED);
@@ -1190,19 +1242,21 @@ bool vdp2GlCompose(const struct Vdp2Compose* c, int w, int h, GfxTexture* target
 		return false;
 	}
 	memcpy(to, C.verts, bytes);
+	const bool fine = fineOn();
 	gfxBeginPass(D, &(struct GfxPass) { .colors = { { target, over ? GFX_LOAD : GFX_CLEAR, false, { 0, 0, 0, 1 } } }, .area = { 0, 0, w, h } });
 	gfxViewport(D, 0, 0, (float) w, (float) h);
 	gfxScissor(D, 0, 0, w, h);
 	static const struct GfxState state = { .stride = 3 * sizeof(float), .attributes = { { GFX_FLOAT2, 0, 0 }, { GFX_FLOAT, 1, 8 } } };
 	gfxUse(D, C.program, &state);
-	GfxTexture* const bound[8] = { C.texA, C.texB, C.texPal, G.fb[G.shown], C.texMix, C.texParams, C.texRA ? C.texRA : C.texA, C.texRB ? C.texRB : C.texB };
-	for (int b = 0; b < 8; b++) {
+	GfxTexture* const bound[9] = { C.texA, C.texB, C.texPal, G.fb[G.shown], C.texMix, C.texParams, C.texRA ? C.texRA : C.texA, C.texRB ? C.texRB : C.texB,
+		                           fine ? G.lost[G.shown] : G.fb[G.shown] };
+	for (int b = 0; b < 9; b++) {
 		gfxBindTexture(D, b, bound[b], (struct GfxSampler) { 0 });
 	}
 	struct {
 		float w, h;
-		int32_t scale;
-	} const constants = { (float) w, (float) h, s };
+		int32_t scale, fine;
+	} const constants = { (float) w, (float) h, s, fine };
 	gfxConstants(D, &constants, sizeof constants);
 	gfxBindVertices(D, ref);
 	gfxDraw(D, n, 0);

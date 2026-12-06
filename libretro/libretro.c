@@ -225,6 +225,10 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"On draws meshed sprites and polygons (often shadows and see-through parts) half-transparent instead of as a "
 		"checkerboard where they're over other sprites or polygons. Over backgrounds they stay a checkerboard.",
 		NULL, "video", CHOICES({ "Off", NULL }, { "On", NULL }), "Off" },
+	{ "arq_sat_fine_shading", "Fine Shading", NULL,
+		"On shades polygons and sprites in finer steps than the Saturn's, without its bands. OpenGL and Vulkan renderers "
+		"at 2x and up; at 2x it applies when a game next starts.",
+		NULL, "video", CHOICES({ "Off", NULL }, { "On", NULL }), "Off" },
 	{ "arq_sat_wireframe", "Wireframe", NULL,
 		"On draws polygons, distorted sprites and sprites smaller than most of the screen as outlines. The VDP1 takes "
 		"less time to draw outlines, so some games run slightly differently.",
@@ -416,6 +420,7 @@ static void applyVideoOptions(void)
 	VDP2REND_SetRotationScale(optionNumber("arq_sat_rbg_resolution", 2));
 	VDP1_SetMeshBlend(optionOn("arq_sat_mesh", "On"));
 	VDP1_SetWireframe(optionOn("arq_sat_wireframe", "On"));
+	vdp1GlSetFineShading(optionOn("arq_sat_fine_shading", "On"));
 	deinterlace = optionOn("arq_sat_deinterlace", "Bob") ? 1 : optionOn("arq_sat_deinterlace", "Blend") ? 2 : 0;
 	const unsigned turned = (unsigned) optionNumber("arq_sat_rotate", 0) / 90 & 3;
 	if (turned != rotation) {
@@ -938,10 +943,11 @@ bool retro_load_game(const struct retro_game_info* info)
 		glScale = cpuScaled ? glScale : 1;
 	}
 	// The VDP2's mixing: on the GPU from 3x up, where mixing that many pixels on the CPU costs more than
-	// the GPU's pass does (ARQ_SAT_GPUMIX=1 or 0 says which, for testing).
+	// the GPU's pass does, and at 2x for fine shading (ARQ_SAT_GPUMIX=1 or 0 says which, for testing).
 	{
 		const char* const mix = getenv("ARQ_SAT_GPUMIX");
-		VDP2REND_SetCompose(hw.context_type != RETRO_HW_CONTEXT_NONE && (mix ? atoi(mix) != 0 : glScale >= 3));
+		const bool gpu = glScale >= 3 || (glScale == 2 && optionOn("arq_sat_fine_shading", "On"));
+		VDP2REND_SetCompose(hw.context_type != RETRO_HW_CONTEXT_NONE && (mix ? atoi(mix) != 0 : gpu));
 	}
 	{
 	}

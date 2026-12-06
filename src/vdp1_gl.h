@@ -70,6 +70,8 @@ bool vdp1GlExact(void);
 void vdp1GlSetExact(bool on);
 // On: meshes drawn half-transparent over RGB pixels (vdp1.c's VDP1_SetMeshBlend()).
 void vdp1GlSetMeshBlend(bool on);
+// On: Gouraud shading in finer steps where the GPU mixes the picture (vdp2GlCompose), from 2x up.
+void vdp1GlSetFineShading(bool on);
 void vdp1GlDrawLines(int which, const struct Vdp1GlQuad* q, const struct Vdp1GlLine* lines, int count, const uint32_t* made);
 void vdp1GlErase(int which, int x0, int y0, int x1, int y1, uint16_t word);
 void vdp1GlPoke(int which, int x, int y, uint16_t word);

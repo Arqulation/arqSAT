@@ -8,9 +8,10 @@ layout(set = 0, binding = 3) uniform usampler2D uSpr; // R16UI: the displayed fr
 layout(set = 0, binding = 4) uniform sampler2D uMix;  // the lines mixed without sprites
 layout(set = 0, binding = 6) uniform sampler2D uRA;   // the rotating backgrounds at a larger scale, as uA and uB
 layout(set = 0, binding = 7) uniform sampler2D uRB;
+layout(set = 0, binding = 8) uniform usampler2D uLost; // with fine shading: what its rounding took off uSpr's words (vdp1.frag)
 layout(push_constant) uniform Compose {
 	vec2 size;
-	int scale;
+	int scale, fine;
 } u;
 layout(location = 0) in vec2 vPix;
 layout(location = 1) flat in vec4 p0;
@@ -58,6 +59,10 @@ bool spritePixel(int X, int Y, int i, int tvxo, int bits) {
 	ivec3 c;
 	if ((bits & 1024) != 0 && (src & 0x8000) != 0) {
 		c = ivec3((src << 3) & 0xF8, (src >> 2) & 0xF8, (src >> 7) & 0xF8);
+		if (u.fine != 0) {
+			int l = int(texelFetch(uLost, ivec2(sx, sy), 0).r);
+			if ((l & 64) != 0 && (l & 63) == (src & 63)) c = clamp(c + ivec3((l >> 7) & 7, (l >> 10) & 7, (l >> 13) & 7) - 4, 0, 255);
+		}
 		f |= 1;
 		if ((bits & 8192) != 0) f |= 16;
 		if (type8) tp = (src & 255) == 0; else if (winEn && winTypes) tp = (src & 0x7FFF) == 0;

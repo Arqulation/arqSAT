@@ -72,6 +72,8 @@ arqulators_spirv(arq_sat src/shaders/vdp1.vert src/shaders/vdp1.frag src/shaders
 	src/shaders/compose.frag src/shaders/vdp1lines.comp src/shaders/vdp1points.vert src/shaders/vdp1points.frag src/shaders/vdp1resolve.frag)
 # vdp1points.frag a second time as fetch_vdp1points.frag.h, reading the pixel it draws over (framebuffer fetch)
 arqulators_spirv(arq_sat src/shaders/vdp1points.frag DEFINES FETCH PREFIX fetch_)
+# vdp1.frag again as fine_vdp1.frag.h, also keeping what Gouraud shading's rounding took off
+arqulators_spirv(arq_sat src/shaders/vdp1.frag DEFINES FINE PREFIX fine_)
 # The lines' stepping and resolve again as wide_*, keeping each pixel's word with its winner in 64 bits
 # (Vulkan's 64-bit atomics, where the GPU has them)
 arqulators_spirv(arq_sat src/shaders/vdp1lines.comp src/shaders/vdp1resolve.frag DEFINES WIDE PREFIX wide_)

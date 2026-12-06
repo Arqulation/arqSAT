@@ -591,6 +591,8 @@ int main(int argc, char** argv)
 			f.lineWidths = lineWidths = calloc((size_t) 576 * f.scale, sizeof(int32_t));
 			// SATRUN_GPUMIX=1: the VDP2's mixing left to the GPU, read back into the picture.
 			VDP2REND_SetCompose(getenv("SATRUN_GPUMIX") && atoi(getenv("SATRUN_GPUMIX")));
+			// SATRUN_FINE=1: Gouraud shading in finer steps where the GPU mixes.
+			vdp1GlSetFineShading(getenv("SATRUN_FINE") && atoi(getenv("SATRUN_FINE")));
 		}
 	}
 	// SATRUN_RBGSCALE=n: the rotating backgrounds drawn at most at n times the resolution in a larger picture.
