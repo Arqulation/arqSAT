@@ -1864,7 +1864,8 @@ switch(SH2_OPSEL)
 	RESUME_VAR(uint32, opexec_new_PC);
 
 	PC -= 4;
-	Exception(EXCEPTION_ILLINSTR, VECNUM_ILLINSTR, opexec_new_PC);
+	if(!hleBios || !hleBiosCall(c, PC, &opexec_new_PC))
+	 Exception(EXCEPTION_ILLINSTR, VECNUM_ILLINSTR, opexec_new_PC);
 	Branch(false, opexec_new_PC);
  END_OP
 

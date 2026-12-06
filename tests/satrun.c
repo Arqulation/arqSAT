@@ -2,7 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  *
- * satrun bios frames [disc]: runs headless. SATRUN_SHOTS=prefix saves pictures (PPM) at
+ * satrun bios frames [disc]: runs headless (bios - for the built-in one). SATRUN_SHOTS=prefix saves pictures (PPM) at
  * SATRUN_AT=frame,frame...; ARQ_SAT_JIT=0 turns the SH-2 recompiler off (AArch64); SATRUN_THREAD=0 draws the VDP2 picture inline; SATRUN_STATE=frame saves the state there and at the end loads it, runs
  * the rest again and checks the pictures come out the same; SATRUN_PAD=from-to:mask,... holds pad 1's buttons (SMPC_SetPad's order)
  * over frames; SATRUN_CART=hex overrides the cartridge (CART_*) Mednafen's table picks; SATRUN_RTC=0 leaves the clock unset (=seconds since 1970 sets a fixed time); SATRUN_EVERY=n prints the frame, the master SH-2's PC and a hash of the
@@ -441,14 +441,19 @@ int main(int argc, char** argv)
 		fprintf(stderr, "usage: satrun bios frames [disc]\n");
 		return 2;
 	}
-	FILE* bf = fopen(argv[1], "rb");
-	if (!bf) {
-		fprintf(stderr, "can't read %s\n", argv[1]);
-		return 1;
+	static uint8_t biosFile[524288];
+	uint8_t* bios = NULL;
+	size_t biosSize = 0;
+	if (strcmp(argv[1], "-")) {
+		FILE* bf = fopen(argv[1], "rb");
+		if (!bf) {
+			fprintf(stderr, "can't read %s\n", argv[1]);
+			return 1;
+		}
+		bios = biosFile;
+		biosSize = fread(bios, 1, sizeof(biosFile), bf);
+		fclose(bf);
 	}
-	static uint8_t bios[524288];
-	size_t biosSize = fread(bios, 1, sizeof(bios), bf);
-	fclose(bf);
 	const int frames = atoi(argv[2]);
 	if (getenv("SATDBG")) {
 		ss_dbg_mask = strtoul(getenv("SATDBG"), NULL, 0);

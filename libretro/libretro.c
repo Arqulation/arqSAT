@@ -184,6 +184,10 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		NULL, "system", CHOICES({ "Auto", NULL }, { "Japan", NULL }, { "North America", NULL }, { "Europe", NULL }), "Auto" },
 	{ "arq_sat_cart", "Cartridge", NULL, "Auto gives a game the cartridge it's known to need, else backup memory. Applies when a game next starts.",
 		NULL, "system", CHOICES({ "Auto", NULL }, { "None", NULL }, { "Backup Memory", NULL }, { "1 MB RAM", NULL }, { "4 MB RAM", NULL }, { "16 MB RAM", NULL }), "Auto" },
+	{ "arq_sat_bios", "BIOS", NULL,
+		"Auto uses the BIOS file in the system folder, or the built-in one when there's none. Built-in boots straight into the "
+		"game without the startup screen or the console's menus; a few games don't run with it. Applies when a game next starts.",
+		NULL, "system", CHOICES({ "Auto", NULL }, { "Built-in", NULL }), "Auto" },
 	{ "arq_sat_language", "BIOS Language", NULL, "Set with the clock, from the host's, when a game starts.",
 		NULL, "system", CHOICES({ "English", NULL }, { "German", NULL }, { "French", NULL }, { "Spanish", NULL }, { "Italian", NULL }, { "Japanese", NULL }), "English" },
 	{ "arq_sat_renderer", "Renderer", NULL,
@@ -826,16 +830,21 @@ bool retro_load_game(const struct retro_game_info* info)
 	static const char* const usNames[] = { "mpr-17933.bin", "sega_100a.bin", NULL };
 	size_t biosSize = 0;
 	uint8_t* bios = NULL;
-	for (const char* const* n = jpBios ? jpNames : usNames; *n && !bios; n++) {
+	const bool builtIn = optionOn("arq_sat_bios", "Built-in");
+	for (const char* const* n = jpBios ? jpNames : usNames; *n && !bios && !builtIn; n++) {
 		bios = readSystemFile(*n, &biosSize);
 		if (bios && biosSize != 524288) {
 			free(bios);
 			bios = NULL;
 		}
 	}
-	if (!bios) {
-		log_cb(RETRO_LOG_ERROR, "arqSAT: no BIOS in the system folder (%s)\n", jpBios ? "sega_101.bin" : "mpr-17933.bin");
+	if (!bios && !game.saturn) {
+		log_cb(RETRO_LOG_ERROR, "arqSAT: no BIOS in the system folder (%s), and the built-in one only starts Saturn games\n",
+		       jpBios ? "sega_101.bin" : "mpr-17933.bin");
 		return false;
+	}
+	if (!bios && !builtIn) {
+		log_cb(RETRO_LOG_INFO, "arqSAT: no BIOS in the system folder (%s); using the built-in one\n", jpBios ? "sega_101.bin" : "mpr-17933.bin");
 	}
 
 	int cart = game.cartKnown ? game.cartType : CART_BACKUP_MEM;

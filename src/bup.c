@@ -54,6 +54,11 @@ static bool formatted(const uint8_t* mem, size_t size)
 	return true;
 }
 
+bool bupFormatted(const uint8_t* mem, size_t size)
+{
+	return formatted(mem, size);
+}
+
 static bool saveStarts(const uint8_t* block)
 {
 	return (block[0] & 0x80) && !block[1] && !block[2] && !block[3];
@@ -85,46 +90,139 @@ static unsigned blockList(const uint8_t* mem, size_t size, unsigned first, uint1
 	}
 }
 
+bool bupRead(const uint8_t* mem, size_t size, unsigned block, struct BupFile* f)
+{
+	const unsigned bs = blockSize(size);
+	uint16_t list[MOST_BLOCKS];
+	const uint8_t* p = mem + (size_t) block * bs;
+	memset(f, 0, sizeof(*f));
+	f->language = p[0x0F];
+	f->date = be32(p + 0x1A);
+	f->size = be32(p + 0x1E);
+	memcpy(f->name, p + 0x04, 11);
+	memcpy(f->comment, p + 0x10, 10);
+	const unsigned n = blockList(mem, size, block, list);
+	if (!n || f->size >= size || !(f->data = calloc(f->size + 1, 1))) {
+		return false;
+	}
+	f->blocks = n;
+	// (Past the list of blocks, with its 0.)
+	size_t skip = (size_t) n * 2;
+	uint32_t got = 0;
+	for (unsigned i = 0; i < n && got < f->size; i++) {
+		size_t inner = i ? 4 : HEAD, avail = bs - inner;
+		if (skip >= avail) {
+			skip -= avail;
+			continue;
+		}
+		inner += skip;
+		avail -= skip;
+		skip = 0;
+		avail = avail < f->size - got ? avail : f->size - got;
+		memcpy(f->data + got, mem + (size_t) list[i] * bs + inner, avail);
+		got += avail;
+	}
+	return true;
+}
+
 bool bupList(const uint8_t* mem, size_t size, void (*each)(const struct BupFile* f, void* user), void* user)
 {
 	if (!formatted(mem, size)) {
 		return false;
 	}
 	const unsigned bs = blockSize(size), total = size / bs;
-	uint16_t list[MOST_BLOCKS];
 	for (unsigned b = 2; b < total; b++) {
+		struct BupFile f;
+		if (!saveStarts(mem + (size_t) b * bs)) {
+			continue;
+		}
+		if (bupRead(mem, size, b, &f)) {
+			each(&f, user);
+		}
+		free(f.data);
+	}
+	return true;
+}
+
+unsigned bupFind(const uint8_t* mem, size_t size, const char* name, unsigned from)
+{
+	if (!formatted(mem, size)) {
+		return 0;
+	}
+	const unsigned bs = blockSize(size), total = size / bs;
+	for (unsigned b = from < 2 ? 2 : from; b < total; b++) {
 		const uint8_t* p = mem + (size_t) b * bs;
 		if (!saveStarts(p)) {
 			continue;
 		}
-		struct BupFile f = { .language = p[0x0F], .date = be32(p + 0x1A), .size = be32(p + 0x1E) };
-		memcpy(f.name, p + 0x04, 11);
-		memcpy(f.comment, p + 0x10, 10);
-		const unsigned n = blockList(mem, size, b, list);
-		if (!n || f.size >= size || !(f.data = calloc(f.size + 1, 1))) {
-			continue;
-		}
-		f.blocks = n;
-		// (Past the list of blocks, with its 0.)
-		size_t skip = (size_t) n * 2;
-		uint32_t got = 0;
-		for (unsigned i = 0; i < n && got < f.size; i++) {
-			size_t inner = i ? 4 : HEAD, avail = bs - inner;
-			if (skip >= avail) {
-				skip -= avail;
-				continue;
+		for (unsigned i = 0; i < 11; i++) {
+			if (!name[i]) {
+				return b;
 			}
-			inner += skip;
-			avail -= skip;
-			skip = 0;
-			avail = avail < f.size - got ? avail : f.size - got;
-			memcpy(f.data + got, mem + (size_t) list[i] * bs + inner, avail);
-			got += avail;
+			if ((uint8_t) name[i] != p[0x04 + i]) {
+				break;
+			}
+			if (i == 10) {
+				return b;
+			}
 		}
-		each(&f, user);
-		free(f.data);
 	}
-	return true;
+	return 0;
+}
+
+void bupDelete(uint8_t* mem, size_t size, unsigned block)
+{
+	mem[(size_t) block * blockSize(size)] = 0;
+}
+
+static void usedBlocks(const uint8_t* mem, size_t size, uint8_t* used)
+{
+	const unsigned bs = blockSize(size), total = size / bs;
+	uint16_t list[MOST_BLOCKS];
+	memset(used, 0, total);
+	used[0] = used[1] = 1;
+	for (unsigned b = 2; b < total; b++) {
+		if (saveStarts(mem + (size_t) b * bs)) {
+			const unsigned n = blockList(mem, size, b, list);
+			for (unsigned i = 0; i < n; i++) {
+				used[list[i]] = 1;
+			}
+		}
+	}
+}
+
+unsigned bupFreeBlocks(const uint8_t* mem, size_t size)
+{
+	uint8_t used[MOST_BLOCKS];
+	const unsigned total = size / blockSize(size);
+	usedBlocks(mem, size, used);
+	unsigned n = 0;
+	for (unsigned b = 0; b < total; b++) {
+		n += !used[b];
+	}
+	return n;
+}
+
+unsigned bupBlockSize(size_t size)
+{
+	return blockSize(size);
+}
+
+unsigned bupBlocksFor(size_t size, uint32_t datasize)
+{
+	// The first block holds bs - HEAD of the list and data, the others bs - 4; the list takes 2 a block.
+	const unsigned bs = blockSize(size);
+	return (unsigned) (((uint64_t) datasize + HEAD - 4 + bs - 7) / (bs - 6));
+}
+
+void bupFormat(uint8_t* mem, size_t size)
+{
+	static const char header[] = "BackUpRam Format";
+	const unsigned bs = blockSize(size);
+	memset(mem, 0, size);
+	for (unsigned i = 0; i < bs; i++) {
+		mem[i] = header[i & 15];
+	}
 }
 
 struct Find {
@@ -151,22 +249,13 @@ bool bupAdd(uint8_t* mem, size_t size, const struct BupFile* f)
 		return false;
 	}
 	const unsigned bs = blockSize(size), total = size / bs;
-	uint8_t used[MOST_BLOCKS] = { 1, 1 };
+	uint8_t used[MOST_BLOCKS];
 	uint16_t list[MOST_BLOCKS];
-	for (unsigned b = 2; b < total; b++) {
-		if (saveStarts(mem + (size_t) b * bs)) {
-			const unsigned n = blockList(mem, size, b, list);
-			for (unsigned i = 0; i < n; i++) {
-				used[list[i]] = 1;
-			}
-		}
-	}
+	usedBlocks(mem, size, used);
 	// Enough blocks for the list of them and the data.
-	unsigned k = 1;
-	while ((bs - HEAD) + (size_t) (k - 1) * (bs - 4) < (size_t) k * 2 + f->size) {
-		if (++k > total) {
-			return false;
-		}
+	const unsigned k = bupBlocksFor(size, f->size);
+	if (k > total) {
+		return false;
 	}
 	unsigned n = 0;
 	for (unsigned b = 2; b < total && n < k; b++) {
