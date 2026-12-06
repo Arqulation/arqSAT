@@ -571,6 +571,8 @@ int32_t satEmulateFrame(struct SatFrame* frame)
 	}
 	frame->soundFrames = SOUND_FlushOutput(frame->sound, frame->soundCapacity);
 	SMPC_UpdateOutput();
+	// As a state saved here would have it, so saving changes nothing.
+	sh2SlaveSettle();
 	return end_ts;
 }
 
