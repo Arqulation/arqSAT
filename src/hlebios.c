@@ -298,16 +298,31 @@ static uint32_t boot(struct Sh2* c)
 		c->R[i] = 0;
 	}
 	c->R[15] = be32(ip + 0xE8) ? be32(ip + 0xE8) : 0x06002000;
-	c->GBR = 0;
+	c->GBR = 0x25D00000;
 	c->VBR = 0x06000000;
 	c->MACH = c->MACL = c->PR = 0;
+	// The master's bus settings and on-chip interrupts as the console's BIOS leaves them: the
+	// free-running timer's at level 15, every vector set.
+	c->BSC.BCR1 = (c->BSC.BCR1 & 0x8000) | 0x03F1;
+	c->BSC.BCR2 = 0xFC;
+	c->BSC.WCR = 0x5555;
+	c->BSC.MCR = 0x0078;
+	sh2JitWrite32(c, 0xFFFFFFF0, 0xA55A0008);
+	sh2JitWrite32(c, 0xFFFFFFF8, 0xA55A0036);
 	c->ICR = 0x0001;
-	sh2JitWrite8(c, 0xFFFFFE10, 0x80);
+	sh2JitWrite8(c, 0xFFFFFE10, 0x81);
 	// The cache purged and on.
 	sh2JitWrite8(c, 0xFFFFFE92, 0x11);
-	c->VCRC = 0x6465;
-	c->VCRWDT = 0x6869;
+	c->IPRA = 0;
 	c->IPRB = 0x0F00;
+	c->VCRA = 0x6061;
+	c->VCRB = 0x6263;
+	c->VCRC = 0x6465;
+	c->VCRD = 0x6600;
+	c->VCRWDT = 0x6869;
+	c->DMACH[0].VCR = 0x6D;
+	c->DMACH[1].VCR = 0x6C;
+	c->VCRDIV = 0x6E;
 	sh2JitLdcSr(c, 0);
 	return 0x06002E00;
 }

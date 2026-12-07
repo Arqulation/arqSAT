@@ -3,7 +3,8 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  *
  * satrun bios frames [disc]: runs headless (bios - for the built-in one, open for the open BIOS, with SATRUN_FASTBOOT=1
- * without its intro). SATRUN_SHOTS=prefix saves pictures (PPM) at
+ * without its intro). SATRUN_TRAY=open-close[:disc] opens the tray before one frame and closes it before
+ * another, on the same disc or the one named. SATRUN_SHOTS=prefix saves pictures (PPM) at
  * SATRUN_AT=frame,frame...; ARQ_SAT_JIT=0 turns the SH-2 recompiler off (AArch64); SATRUN_THREAD=0 draws the VDP2 picture inline; SATRUN_STATE=frame saves the state there and at the end loads it, runs
  * the rest again and checks the pictures come out the same; SATRUN_PAD=from-to:mask,... holds pad 1's buttons (SMPC_SetPad's order)
  * over frames; SATRUN_CART=hex overrides the cartridge (CART_*) Mednafen's table picks; SATRUN_RTC=0 leaves the clock unset (=seconds since 1970 sets a fixed time); SATRUN_EVERY=n prints the frame, the master SH-2's PC and a hash of the
@@ -780,6 +781,22 @@ int main(int argc, char** argv)
 			printf("state saved after frame %d: %zu bytes\n", stateAt, state.len);
 		}
 		satTraceBus = (i == traceAt);
+		// SATRUN_TRAY=open-close[:disc]: the tray opened before one frame and closed before another,
+		// on the same disc or the one named.
+		if (getenv("SATRUN_TRAY")) {
+			int from = 0, to = 0, at = 0;
+			sscanf(getenv("SATRUN_TRAY"), "%d-%d%n", &from, &to, &at);
+			if (i == from) {
+				CDB_SetDisc(true, NULL);
+			} else if (i == to) {
+				const char* path = getenv("SATRUN_TRAY")[at] == ':' ? getenv("SATRUN_TRAY") + at + 1 : NULL;
+				if (path) {
+					discClose(disc);
+					disc = discOpen(path);
+				}
+				CDB_SetDisc(false, disc);
+			}
+		}
 		SMPC_SetPad(0, padAt(n));
 		if (stvGame) {
 			panelAt(n);

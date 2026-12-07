@@ -31,7 +31,8 @@ This builds the libretro core, `arq_sat_libretro.so` (with `libretro/arq_sat_lib
 
 The core uses the BIOS for the disc's region from the frontend's system folder: `sega_101.bin`
 (Japan) or `mpr-17933.bin` (North America and Europe). Without one it runs its own open BIOS, built
-from the sources in [bios/](bios/README.md); the Fast Boot option skips its intro.
+from the sources in [bios/](bios/README.md); the Fast Boot option skips its intro. With a music CD
+in the drive, the open BIOS shows the saves and plays the CD.
 
 The console's backup memory is the frontend's save file; a backup memory cartridge is kept as
 `<game>.bcr` in the save folder. Discs that came with a ROM cartridge need its dump

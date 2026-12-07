@@ -1193,9 +1193,8 @@ bool retro_load_game(const struct retro_game_info* info)
 		}
 	}
 	const bool biosFile = bios != NULL;
-	if (!bios && !game.saturn) {
-		log_cb(RETRO_LOG_ERROR, "arqSAT: no BIOS in the system folder (%s), and without one only Saturn games start\n",
-		       jpBios ? "sega_101.bin" : "mpr-17933.bin");
+	if (builtIn && !game.saturn) {
+		log_cb(RETRO_LOG_ERROR, "arqSAT: the built-in BIOS only starts Saturn games\n");
 		return false;
 	}
 	if (!bios && !builtIn) {

@@ -13,7 +13,6 @@
  * ROM, so the 16 KiB library area holds its block lists instead. */
 #include "kernel.h"
 
-enum { BUP_NON = 1, BUP_UNFORMAT, BUP_WRITE_PROTECT, BUP_NOT_ENOUGH_MEMORY, BUP_NOT_FOUND, BUP_FOUND, BUP_NO_MATCH, BUP_BROKEN };
 enum { HEAD = 0x22, MOST_BLOCKS = 4096 };
 
 struct Device {

@@ -3,7 +3,7 @@ CROSS ?= sh-elf-
 CC = $(CROSS)gcc
 OBJCOPY = $(CROSS)objcopy
 CFLAGS = -m2 -mb -Os -std=gnu11 -Wall -Wextra -ffreestanding -fno-builtin -fno-strict-aliasing -fno-delete-null-pointer-checks
-OBJS = start.o kernel.o boot.o cd.o bup.o intro.o libc.o
+OBJS = start.o kernel.o boot.o cd.o bup.o intro.o shell.o libc.o
 
 arqsat-bios.bin: arqsat-bios.elf
 	$(OBJCOPY) -O binary --pad-to 0x80000 --gap-fill 0 $< $@
@@ -21,3 +21,4 @@ clean:
 	rm -f *.o arqsat-bios.elf arqsat-bios.bin
 
 intro.o: intro/data.h
+shell.o: shell-font.h

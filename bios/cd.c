@@ -163,6 +163,60 @@ bool cdRead(uint32_t fad, uint32_t count, void* to, uint32_t bytes)
 	return true;
 }
 
+// ---- An audio CD, for the shell
+
+// The disc's table of contents: toc[t - 1] track t's control and address (the top byte) over its
+// start, toc[99] and toc[100] the first and last tracks' numbers in bits 23-16, toc[101] the lead-out.
+bool cdToc(uint32_t* toc)
+{
+	uint16_t r[4];
+	if (!command(0x0200, 0, 0, 0, r, DRDY)) {
+		return false;
+	}
+	for (unsigned i = 0; i < 102; i++) {
+		toc[i] = CD_DATA;
+	}
+	return command(0x0600, 0, 0, 0, r, 0);
+}
+
+// Tracks first to last, played once from first's start.
+bool cdPlay(unsigned first, unsigned last)
+{
+	uint16_t r[4];
+	return command(0x1000, (uint16_t) (first << 8 | 1), 0x0000, (uint16_t) (last << 8 | 99), r, 0);
+}
+
+// The pickup held where it is, and on from there.
+bool cdPause(void)
+{
+	uint16_t r[4];
+	return command(0x11FF, 0xFFFF, 0, 0, r, 0);
+}
+
+bool cdResume(void)
+{
+	uint16_t r[4];
+	return command(0x10FF, 0xFFFF, 0xFFFF, 0xFFFF, r, 0);
+}
+
+bool cdStop(void)
+{
+	uint16_t r[4];
+	return command(0x1100, 0x0000, 0, 0, r, 0);
+}
+
+// What the drive is doing (CD_BUSY when it doesn't answer), the track under the pickup and where it is.
+unsigned cdStatus(unsigned* track, uint32_t* fad)
+{
+	uint16_t r[4];
+	if (!command(0x0000, 0, 0, 0, r, 0)) {
+		return CD_BUSY;
+	}
+	*track = r[1] & 0xFF;
+	*fad = (uint32_t) (r[2] & 0xFF) << 16 | r[3];
+	return (r[0] >> 8) & 0x0F;
+}
+
 // The CD block as a game finds it after the BIOS: reset (its connections, filters and buffers as at
 // power-on, the disc still known), the disc change seen.
 void cdFinish(void)

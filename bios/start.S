@@ -37,11 +37,15 @@ reset:
 	mov.l .LbootMain, r0
 	jsr @r0
 	nop
-	mov.l .Ldiscstack, r15
+1:	mov.l .Ldiscstack, r15
 	mov.l .LbootDisc, r0
 	jsr @r0
 	nop
-	bra reset
+	mov.l .Lbootstack, r15
+	mov.l .Lshell, r0
+	jsr @r0
+	nop
+	bra 1b
 	nop
 
 /* The slave on the stack the game gave it (0x060002AC, else the one IP.BIN gave), set up by slaveMain,
@@ -78,11 +82,12 @@ slave:
 .Lslavestack:	.long 0x26000BE0
 .LbootMain:	.long _bootMain
 .LbootDisc:	.long _bootDisc
+.Lshell:	.long _shell
 .LslaveMain:	.long _slaveMain
 
 /* An SCU interrupt (vectors 0x40-0x4D and 0x50-0x5F): r0 and the registers a handler may change kept
-   on the stack with the SCU mask, the mask widened by the interrupt's (SCU_MASKS), the SR its handler
-   runs with (SH2_MASKS), its handler (0x06000900 + vector * 4) called, and all put back. */
+   on the stack with the SCU mask, the mask widened by the interrupt's and the SR its handler runs with
+   set (PRIORITIES), its handler (0x06000900 + vector * 4) called, and all put back. */
 	.global _interruptStubs
 	.align 2
 _interruptStubs:
@@ -108,16 +113,14 @@ interrupt:
 	stc.l gbr, @-r15
 	mov r0, r4
 	shll2 r4
-	mov.l .Lscumasks, r3
+	mov.l .Lpriorities, r3
 	add r4, r3
-	mov.l @r3, r3
+	mov.w @r3+, r6
+	mov.w @r3, r3
 	or r2, r3
 	mov.l r3, @r1
 	mov.l .Lims, r5
 	mov.l r3, @r5
-	mov.l .Lsh2masks, r3
-	mov.b @(r0, r3), r6
-	extu.b r6, r6
 	mov.l .Lhandlers, r3
 	add r4, r3
 	mov.l @r3, r3
@@ -148,8 +151,7 @@ interrupt:
 	.align 2
 .Lmask:		.long 0x06000348
 .Lims:		.long 0x25FE00A0
-.Lscumasks:	.long 0x26000B60
-.Lsh2masks:	.long 0x26000B40
+.Lpriorities:	.long 0x06000A80
 .Lhandlers:	.long 0x06000A00
 
 /* enterGame(pc, sp): the BIOS's stack under IP.BIN cleared, every other register 0, VBR the master's
@@ -166,8 +168,9 @@ _enterGame:
 	bf 1b
 	mov r5, r15
 	mov r4, r14
-	mov #0, r0
+	mov.l .Lgbr, r0
 	ldc r0, gbr
+	mov #0, r0
 	lds r0, mach
 	lds r0, macl
 	lds r0, pr
@@ -192,6 +195,7 @@ _enterGame:
 
 	.align 2
 .Lvbr:		.long 0x06000000
+.Lgbr:		.long 0x25D00000
 .Lstackfrom:	.long 0x26001000
 .Lstackto:	.long 0x26002000
 

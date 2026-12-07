@@ -11,7 +11,7 @@ also contains them. The project license is in `../LICENSE`. Keep both files with
 distributions.
 
 No commercial BIOS is an input to this build. The console's BIOS was used only from outside, to
-compare the pictures games show and the memory they find after it. This is a description of how the
+compare the pictures games show and the memory and registers they find after it. This is a description of how the
 code was written. It is not a legal certification of clean-room development.
 
 ## Build
@@ -23,7 +23,7 @@ code was written. It is not a legal certification of clean-room development.
 This needs `sh-elf-gcc` on the PATH (Debian and Ubuntu package `gcc-sh-elf`), or `CROSS=prefix`. It
 builds `arqsat-bios.bin` and regenerates `src/bios-image.c`, which the core is built with. Both
 generated files must accompany BIOS source changes. `intro/make.py` regenerates `intro/data.h` and
-needs Pillow and the arqulators submodule.
+`shell-font.py` regenerates `shell-font.h`; both need Pillow and the arqulators submodule.
 
 ## What it does
 
@@ -31,7 +31,11 @@ needs Pillow and the arqulators submodule.
   the root directory.
 - Provides the functions at `0x06000200`: interrupt vectors and masks, semaphores, the clock
   change, and the backup library for the console's memory and a cartridge's.
-- Leaves the sound chip, both video chips and the CD block as a game expects to find them.
+- Leaves the SH-2s' on-chip registers, the sound chip, both video chips and the CD block as a game
+  expects to find them.
+- With no game disc, shows the saves in the console's memory and a cartridge's, which can be copied
+  across, deleted or formatted, and plays a CD's music. L and R change pages; Start boots a game
+  disc.
 
 The long at `0x20` in the ROM holds settings an emulator may change. Bit 0 set skips the intro; the
 core's Fast Boot option sets it.
@@ -46,3 +50,4 @@ core's Fast Boot option sets it.
 | `cd.c` | The CD block through its commands |
 | `bup.c` | The backup library |
 | `intro.c`, `intro/` | The intro and its generated pictures, waves and reverb program |
+| `shell.c`, `shell-font.py` | The saves and music screen, and its generated letters |

@@ -34,6 +34,8 @@
 #define BCR2 REG32(0xFFFFFFE4)
 #define WCR REG32(0xFFFFFFE8)
 #define MCR REG32(0xFFFFFFEC)
+#define RTCSR REG32(0xFFFFFFF0)
+#define RTCOR REG32(0xFFFFFFF8)
 
 // The SCU.
 #define SCU(r) REG32(0x25FE0000 + (r))
@@ -69,8 +71,8 @@ enum { SMPC_MSHON = 0x00, SMPC_SSHON = 0x02, SMPC_SSHOFF = 0x03, SMPC_SNDON = 0x
 
 // The high work RAM as the BIOS keeps it once a game runs (cache-through addresses for what both SH-2s
 // share): 0x000 the master's vectors, 0x200 the function table, 0x400 the slave's vectors, 0x600 the
-// default handlers, 0x900 + vector * 4 the SCU interrupts' handlers, 0xB00 the semaphores, then the
-// BIOS's own words; 0xD00 on is free for a disc's boot code.
+// default handlers, 0x900 + vector * 4 the SCU interrupts' handlers, 0xA80 their priorities, 0xB00 the
+// semaphores, then the BIOS's own words; 0xD00 on is free for a disc's boot code.
 #define WRAM 0x06000000
 #define WRAM_THROUGH 0x26000000
 #define FUNCTION(off) REG32(WRAM_THROUGH + (off))
@@ -86,10 +88,10 @@ enum { SMPC_MSHON = 0x00, SMPC_SSHON = 0x02, SMPC_SSHOFF = 0x03, SMPC_SNDON = 0x
 #define DEFAULT_ERROR (WRAM + 0x604)
 #define DEFAULT_RTS (WRAM + 0x610)
 
-// The BIOS's own words: by SCU interrupt (vector - 0x40), the SR its handler runs with and the SCU
-// interrupts it masks (function 0x280 changes them); the slave's stack when 0x2AC holds none.
-#define SH2_MASKS ((volatile uint8_t*) (WRAM_THROUGH + 0xB40))
-#define SCU_MASKS ((volatile uint32_t*) (WRAM_THROUGH + 0xB60))
+// By SCU interrupt (vector - 0x40), where a game finds them too: the SR its handler runs with in the
+// upper half, the SCU interrupts it masks in the lower (function 0x280 changes them).
+#define PRIORITIES ((volatile uint32_t*) (WRAM + 0xA80))
+// The BIOS's own word: the slave's stack when 0x2AC holds none.
 #define SLAVE_STACK REG32(WRAM_THROUGH + 0xBE0)
 
 static inline uint32_t be32(const uint8_t* p)
@@ -141,6 +143,14 @@ void cdInit(void);
 int cdAuthenticate(void);
 bool cdRead(uint32_t fad, uint32_t count, void* to, uint32_t bytes);
 void cdFinish(void);
+// An audio CD: its table of contents (102 words), playing, and what the drive is doing.
+enum { CD_BUSY, CD_PAUSE, CD_STANDBY, CD_PLAY, CD_SEEK, CD_SCAN, CD_OPEN, CD_NODISC };
+bool cdToc(uint32_t* toc);
+bool cdPlay(unsigned first, unsigned last);
+bool cdPause(void);
+bool cdResume(void);
+bool cdStop(void);
+unsigned cdStatus(unsigned* track, uint32_t* fad);
 
 // start.S: the settings an emulator may change (bit 0 set: no intro).
 extern const volatile uint32_t biosFlags;
@@ -152,7 +162,11 @@ bool bootDisc(void);
 // intro.c
 void intro(void);
 
-// bup.c: the backup library.
+// shell.c: the saves and the CD player, until there's a disc to boot.
+void shell(void);
+
+// bup.c: the backup library, and what its functions answer other than 0.
+enum { BUP_NON = 1, BUP_UNFORMAT, BUP_WRITE_PROTECT, BUP_NOT_ENOUGH_MEMORY, BUP_NOT_FOUND, BUP_FOUND, BUP_NO_MATCH, BUP_BROKEN };
 void bupInit(uint32_t lib, uint32_t work, uint32_t config);
 
 #endif

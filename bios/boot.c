@@ -11,6 +11,12 @@ extern uint8_t __bss_start[], __bss_end[];
 void bootMain(void)
 {
 	CCR = 0x11;
+	BCR1 = 0xA55A03F1;
+	BCR2 = 0xA55A00FC;
+	WCR = 0xA55A5555;
+	MCR = 0xA55A0078;
+	RTCSR = 0xA55A0008;
+	RTCOR = 0xA55A0036;
 	memset(__bss_start, 0, (size_t) (__bss_end - __bss_start));
 	VDP2_REG(0x00) = 0x8000;
 	kernelInit();
@@ -69,11 +75,19 @@ bool bootDisc(void)
 	}
 	VDP2_REG(0x00) = 0x8000;
 
+	// The master's on-chip interrupts: the free-running timer's at level 15, every vector set.
 	ICR = 0x0001;
-	TIER = 0x80;
-	VCRC = 0x6465;
-	VCRWDT = 0x6869;
+	TIER = 0x81;
+	IPRA = 0;
 	IPRB = 0x0F00;
+	VCRA = 0x6061;
+	VCRB = 0x6263;
+	VCRC = 0x6465;
+	VCRD = 0x6600;
+	VCRWDT = 0x6869;
+	VCRDMA0 = 0x6D;
+	VCRDMA1 = 0x6C;
+	VCRDIV = 0x6E;
 	CCR = 0x11;
 	enterGame(0x06002E00, be32(ip + 0xE8) ? be32(ip + 0xE8) : 0x06002000);
 	return false;
