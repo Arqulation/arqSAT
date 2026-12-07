@@ -15,6 +15,7 @@
 
 // The SH-2's own registers.
 #define TIER REG8(0xFFFFFE10)
+#define FTCSR REG8(0xFFFFFE11)
 #define CCR REG8(0xFFFFFE92)
 #define IPRB REG16(0xFFFFFE60)
 #define VCRA REG16(0xFFFFFE62)

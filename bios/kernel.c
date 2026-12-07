@@ -219,6 +219,9 @@ uint32_t slaveMain(void)
 	MCR = 0xA55A0070;
 	ICR = 0;
 	TIER = 0x80;
+	// A timer trigger from the master can come while the slave starts; a game finds the flags clear.
+	(void) FTCSR;
+	FTCSR = 0;
 	IPRA = 0;
 	IPRB = 0x0F00;
 	VCRA = 0x6061;
