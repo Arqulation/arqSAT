@@ -617,6 +617,10 @@ void shell(void)
 	SCSP_REG(0x400) = 0x000F;
 	screenStart();
 	loadSaves();
+	discCheck();
+	if (st.disc == DISC_AUDIO) {
+		st.tab = MUSIC;
+	}
 	draw();
 
 	unsigned before = 0xFFFF, repeat = 0;

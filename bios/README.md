@@ -28,7 +28,7 @@ generated files must accompany BIOS source changes. `intro/make.py` regenerates 
 ## What it does
 
 - Starts both SH-2s, plays the intro, checks the disc and boots it: IP.BIN, then the first file of
-  the root directory.
+  the root directory. The slave SH-2 checks and loads the disc while the intro plays.
 - Provides the functions at `0x06000200`: interrupt vectors and masks, semaphores, the clock
   change, and the backup library for the console's memory and a cartridge's.
 - Leaves the SH-2s' on-chip registers, the sound chip, both video chips and the CD block as a game

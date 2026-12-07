@@ -2,11 +2,60 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  *
  * Power-on, and booting a disc: IP.BIN to 0x06002000, the first file of the root directory to where
- * IP.BIN says, then IP.BIN's code after its security code. The machine is left as arqSAT's built-in
+ * IP.BIN says, then IP.BIN's code after its security code. With the intro on, the slave SH-2 checks
+ * and loads the disc while it plays. The machine is left as arqSAT's built-in
  * BIOS leaves it (src/hlebios.c, after Yabause/Kronos's, Copyright 2006-2007 Theo Berkau). */
 #include "kernel.h"
 
 extern uint8_t __bss_start[], __bss_end[];
+
+enum { LOAD_NONE, LOAD_FAILED, LOAD_DONE, LOAD_LATER };
+// What the slave made of the disc while the intro played (seen through the cache by both SH-2s).
+static int preload;
+#define PRELOAD (*(volatile int*) ((uintptr_t) &preload | 0x20000000))
+
+// IP.BIN to 0x06002000 and the first file of the root directory to where IP.BIN says. With lowInUse,
+// a file bound for the low work RAM, which still holds the BIOS's variables, is left for later.
+static int loadDisc(bool lowInUse)
+{
+	if (cdAuthenticate() != DISC_SATURN) {
+		return LOAD_FAILED;
+	}
+	uint8_t* const ip = (uint8_t*) 0x26002000;
+	if (!cdRead(150, 16, ip, 16 * 2048) || memcmp(ip, "SEGA SEGASATURN ", 16)) {
+		return LOAD_FAILED;
+	}
+	uint32_t sector[512];
+	const uint8_t* s = (const uint8_t*) sector;
+	if (!cdRead(166, 1, sector, 2048) || !cdRead(150 + le32(s + 0x9C + 2), 1, sector, 2048)) {
+		return LOAD_FAILED;
+	}
+	const uint8_t* rec = s;
+	for (unsigned i = 0; i < 2 && rec[0]; i++) {
+		rec += rec[0];
+	}
+	if (rec >= s + 2048 - 34 || !rec[0]) {
+		return LOAD_FAILED;
+	}
+	const uint32_t first = le32(rec + 2), size = le32(rec + 10), at = be32(ip + 0xF0);
+	if (lowInUse && (at & 0x07FFFFFF) < 0x00300000 && (at & 0x07FFFFFF) + size > 0x00200000) {
+		return LOAD_LATER;
+	}
+	if (!cdRead(150 + first, (size + 2047) / 2048, (void*) (at | 0x20000000), size)) {
+		return LOAD_FAILED;
+	}
+	return LOAD_DONE;
+}
+
+// The slave, while the master plays the intro.
+static void slaveLoad(void)
+{
+	setSr(0xF0);
+	cdInit();
+	PRELOAD = loadDisc(true);
+	for (;;) {
+	}
+}
 
 void bootMain(void)
 {
@@ -20,40 +69,29 @@ void bootMain(void)
 	memset(__bss_start, 0, (size_t) (__bss_end - __bss_start));
 	VDP2_REG(0x00) = 0x8000;
 	kernelInit();
-	cdInit();
-	if (!(biosFlags & 1)) {
-		intro();
+	if (biosFlags & 1) {
+		cdInit();
+		return;
 	}
+	SLAVE_SP = 0x06002000;
+	SLAVE_ENTRY = (uint32_t) slaveLoad;
+	smpcCommand(SMPC_SSHON);
+	intro();
+	while (!PRELOAD) {
+	}
+	smpcCommand(SMPC_SSHOFF);
 }
 
 bool bootDisc(void)
 {
+	const int preloaded = PRELOAD;
+	PRELOAD = LOAD_NONE;
 	// (The low work RAM held the BIOS's variables and stack; a game finds it cleared.)
 	memset((void*) 0x20200000, 0, 0x100000);
-	if (cdAuthenticate() != DISC_SATURN) {
+	if (preloaded == LOAD_FAILED || (preloaded != LOAD_DONE && loadDisc(false) != LOAD_DONE)) {
 		return false;
 	}
 	uint8_t* const ip = (uint8_t*) 0x26002000;
-	if (!cdRead(150, 16, ip, 16 * 2048) || memcmp(ip, "SEGA SEGASATURN ", 16)) {
-		return false;
-	}
-	// The first file in the root directory.
-	uint32_t sector[512];
-	const uint8_t* s = (const uint8_t*) sector;
-	if (!cdRead(166, 1, sector, 2048) || !cdRead(150 + le32(s + 0x9C + 2), 1, sector, 2048)) {
-		return false;
-	}
-	const uint8_t* rec = s;
-	for (unsigned i = 0; i < 2 && rec[0]; i++) {
-		rec += rec[0];
-	}
-	if (rec >= s + 2048 - 34 || !rec[0]) {
-		return false;
-	}
-	const uint32_t first = le32(rec + 2), size = le32(rec + 10), at = be32(ip + 0xF0);
-	if (!cdRead(150 + first, (size + 2047) / 2048, (void*) (at | 0x20000000), size)) {
-		return false;
-	}
 	cdFinish();
 	kernelInit();
 	SLAVE_STACK = be32(ip + 0xEC) ? be32(ip + 0xEC) : 0x06001000;

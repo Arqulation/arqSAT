@@ -53,7 +53,9 @@ static char imagePath[8300];
 static struct Archive* archive;
 static char cartPath[4096];  // the cartridge's backup memory file
 static struct Disc* disc;
-static int discs, discIndex;
+// The discs: the .m3u's (or the one disc) first, then those the frontend added.
+static int discs, discIndex, listed;
+static char added[8][4096];
 static bool trayOpen;
 static struct SatGame game;
 static int cartFlushCountdown;
@@ -124,7 +126,7 @@ static bool setEject(bool eject)
 		CDB_SetDisc(true, NULL);
 	} else {
 		discClose(disc);
-		disc = discOpenIndex(imagePath, discIndex);
+		disc = discIndex < listed ? discOpenIndex(imagePath, discIndex) : added[discIndex - listed][0] ? discOpen(added[discIndex - listed]) : NULL;
 		CDB_SetDisc(false, disc);
 	}
 	return true;
@@ -156,13 +158,20 @@ static unsigned getNumImages(void)
 
 static bool replaceImage(unsigned index, const struct retro_game_info* info)
 {
-	(void) index, (void) info;
-	return false;
+	if ((int) index < listed || (int) index >= discs) {
+		return false;
+	}
+	snprintf(added[index - listed], sizeof(added[0]), "%s", info && info->path ? info->path : "");
+	return true;
 }
 
 static bool addImage(void)
 {
-	return false;
+	if (discs - listed >= 8) {
+		return false;
+	}
+	added[discs++ - listed][0] = 0;
+	return true;
 }
 
 #define CHOICES(...) { __VA_ARGS__, { NULL, NULL } }
@@ -196,8 +205,8 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		NULL, "system", CHOICES({ "Off", NULL }, { "On", NULL }), "Off" },
 	{ "arq_sat_cd_block", "CD Block", NULL,
 		"High-level models the CD block. Low-level runs the CD block's own firmware, closer to the console and much "
-		"slower; it needs the BIOS file and cdb105.bin, cdb106.bin or ygr022.bin in the system folder, or MAME's "
-		"satcdb.zip there or in mame/bios. Applies when a game next starts.",
+		"slower; it needs cdb105.bin, cdb106.bin or ygr022.bin in the system folder, or MAME's satcdb.zip there "
+		"or in mame/bios, and a BIOS other than Built-in. Applies when a game next starts.",
 		NULL, "system", CHOICES({ "High-level", NULL }, { "Low-level", NULL }), "High-level" },
 	{ "arq_sat_language", "BIOS Language", NULL, "Set with the clock, from the host's, when a game starts.",
 		NULL, "system", CHOICES({ "English", NULL }, { "German", NULL }, { "French", NULL }, { "Spanish", NULL }, { "Italian", NULL }, { "Japanese", NULL }), "English" },
@@ -321,7 +330,9 @@ void retro_set_environment(retro_environment_t cb)
 	lineChoices("arq_sat_last_line_pal", 230, 287);
 	static struct retro_log_callback logging;
 	log_cb = cb(RETRO_ENVIRONMENT_GET_LOG_INTERFACE, &logging) ? logging.log : logNone;
-	bool noGame = false;
+	// Without a disc the open BIOS (or the console's) shows its saves screen; discs go in through disc
+	// control.
+	bool noGame = true;
 	cb(RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME, &noGame);
 	static struct retro_disk_control_callback diskControl = {
 		setEject, getEject, getImageIndex, setImageIndex, getNumImages, replaceImage, addImage,
@@ -763,9 +774,10 @@ static void cartBackupPath(void)
 	const char* size = type >= CART_BACKUP_MEM && type <= CART_BACKUP_MEM_4M ? sizes[type - CART_BACKUP_MEM] : "";
 	char name[1024];
 	const char* base = strrchr(gamePath, '/');
-	snprintf(name, sizeof(name), "%s", optionOn("arq_sat_shared_cart", "On") ? "arqSAT" : base ? base + 1 : gamePath);
+	const bool shared = optionOn("arq_sat_shared_cart", "On") || !gamePath[0];
+	snprintf(name, sizeof(name), "%s", shared ? "arqSAT" : base ? base + 1 : gamePath);
 	char* dot = strrchr(name, '.');
-	if (dot && !optionOn("arq_sat_shared_cart", "On")) {
+	if (dot && !shared) {
 		*dot = 0;
 	}
 	strncat(name, size, sizeof(name) - strlen(name) - 1);
@@ -1106,18 +1118,17 @@ static void pictureGiven(GfxTexture* picture)
 
 bool retro_load_game(const struct retro_game_info* info)
 {
-	if (!info || !info->path) {
-		return false;
-	}
+	const bool noDisc = !info || !info->path || !info->path[0];
 	enum retro_pixel_format format = RETRO_PIXEL_FORMAT_XRGB8888;
 	if (!environ_cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &format)) {
 		return false;
 	}
-	snprintf(gamePath, sizeof(gamePath), "%s", info->path);
-	snprintf(imagePath, sizeof(imagePath), "%s", info->path);
+	snprintf(gamePath, sizeof(gamePath), "%s", noDisc ? "" : info->path);
+	snprintf(imagePath, sizeof(imagePath), "%s", gamePath);
 	stvUnload();
 	stvEepPath[0] = 0;
-	const struct StvGame* stv = hasExtension(info->path, ".zip") ? stvIdentify(info->path) : NULL;
+	discs = listed = discIndex = 0;
+	const struct StvGame* stv = !noDisc && hasExtension(info->path, ".zip") ? stvIdentify(info->path) : NULL;
 	if (stv) {
 		log_cb(RETRO_LOG_INFO, "arqSAT: ST-V game %s\n", stv->name);
 		if (!stvLoad(stv, stvRead, NULL)) {
@@ -1125,8 +1136,10 @@ bool retro_load_game(const struct retro_game_info* info)
 		}
 		memset(&game, 0, sizeof game);
 		disc = NULL;
-		discs = 1;
-		discIndex = 0;
+		discs = listed = 1;
+	} else if (noDisc) {
+		memset(&game, 0, sizeof game);
+		disc = NULL;
 	} else {
 	if (archiveIs(info->path)) {
 		const char* where = option("arq_sat_archives");
@@ -1149,8 +1162,7 @@ bool retro_load_game(const struct retro_game_info* info)
 			return false;
 		}
 	}
-	discs = hasExtension(imagePath, ".m3u") ? discCount(imagePath) : 1;
-	discIndex = 0;
+	discs = listed = hasExtension(imagePath, ".m3u") ? discCount(imagePath) : 1;
 	disc = discOpenIndex(imagePath, 0);
 	if (!disc) {
 		log_cb(RETRO_LOG_ERROR, "arqSAT: can't read %s\n", info->path);
@@ -1192,9 +1204,8 @@ bool retro_load_game(const struct retro_game_info* info)
 			bios = NULL;
 		}
 	}
-	const bool biosFile = bios != NULL;
 	if (builtIn && !game.saturn) {
-		log_cb(RETRO_LOG_ERROR, "arqSAT: the built-in BIOS only starts Saturn games\n");
+		log_cb(RETRO_LOG_ERROR, "arqSAT: the built-in BIOS needs a Saturn game\n");
 		return false;
 	}
 	if (!bios && !builtIn) {
@@ -1244,13 +1255,13 @@ bool retro_load_game(const struct retro_game_info* info)
 	satMode = satModeNamed(option("arq_sat_mode"));
 	CDBLLE_Active = false;
 	if (optionOn("arq_sat_cd_block", "Low-level")) {
-		uint8_t* cdbRom = biosFile ? readCdBlockRom() : NULL;
+		uint8_t* cdbRom = builtIn ? NULL : readCdBlockRom();
 		if (cdbRom) {
 			CDBLLE_Start(cdbRom);
 			free(cdbRom);
 		} else {
 			log_cb(RETRO_LOG_WARN, "arqSAT: the low-level CD block needs %s; using the high-level one\n",
-			       biosFile ? "cdb105.bin, cdb106.bin or ygr022.bin, or satcdb.zip, in the system folder" : "the BIOS file");
+			       builtIn ? "a BIOS that isn't the built-in one" : "cdb105.bin, cdb106.bin or ygr022.bin, or satcdb.zip, in the system folder");
 		}
 	}
 	const bool ok = satInit(bios, biosSize, area, cart, rom, romSize, game.hacks);
@@ -1288,7 +1299,8 @@ bool retro_load_game(const struct retro_game_info* info)
 		savesPath(stvEepPath, sizeof(stvEepPath), name);
 		stvEepromLoad();
 	}
-	sharedSystem = optionOn("arq_sat_shared_system", "On");
+	// (With no disc the frontend keeps no save file, so the shared one is used.)
+	sharedSystem = optionOn("arq_sat_shared_system", "On") || !gamePath[0];
 	if (sharedSystem) {
 		systemBackupLoad();
 	}
