@@ -176,10 +176,11 @@ static bool addImage(void)
 
 #define CHOICES(...) { __VA_ARGS__, { NULL, NULL } }
 static struct retro_core_option_v2_category categories[] = {
-	{ "system", "System", "The console, its cartridge and BIOS settings." },
+	{ "system", "System", "The console: its mode, region and BIOS." },
+	{ "system_performance", "System: Performance", "Speed at the cost of accuracy or lag." },
 	{ "video", "Video", "The picture." },
 	{ "input", "Input", "The controllers." },
-	{ "saves", "Saves", "Backup memory and save files." },
+	{ "media", "Media and Saves", "Discs, the cartridge slot, backup memory and save files." },
 	{ NULL, NULL, NULL },
 };
 
@@ -188,28 +189,20 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"Exact follows the hardware's timing. Balanced and Fast loosen it for speed. Fastest is inaccurate: it drops "
 		"timing the others keep. Applies when a game next starts.",
 		NULL, "system", CHOICES({ "Exact", NULL }, { "Balanced", NULL }, { "Fast", NULL }, { "Fastest", NULL }), "Exact" },
-	{ "arq_sat_archives", "Archives", NULL,
-		"How a disc in a .zip or .7z is read. In Place reads it from the archive as it is (a .7z, or a CHD "
-		"inside, goes to RAM). RAM refuses a disc it has no room for; Compressed RAM needs about a quarter "
-		"less. Applies when a game next starts.",
-		NULL, "system", { { "In Place", NULL }, { "RAM", NULL }, { "RAM, compressed", "Compressed RAM" }, { "Storage", NULL }, { NULL, NULL } }, "In Place" },
-	{ "arq_sat_region", "System Region", NULL, "Auto takes the disc's. Applies when a game next starts.",
+	{ "arq_sat_region", "System Region", "Region", "Auto takes the disc's. Applies when a game next starts.",
 		NULL, "system", CHOICES({ "Auto", NULL }, { "Japan", NULL }, { "North America", NULL }, { "Europe", NULL }), "Auto" },
-	{ "arq_sat_cart", "Cartridge", NULL, "Auto gives a game the cartridge it's known to need, else backup memory. Applies when a game next starts.",
-		NULL, "system", CHOICES({ "Auto", NULL }, { "None", NULL }, { "Backup Memory", NULL }, { "1 MB RAM", NULL }, { "4 MB RAM", NULL }, { "16 MB RAM", NULL }), "Auto" },
 	{ "arq_sat_bios", "BIOS", NULL,
 		"Auto uses the BIOS file in the system folder, or arqSAT's own open BIOS when there's none. Applies when a "
 		"game next starts.",
 		NULL, "system", CHOICES({ "Auto", NULL }, { "Open BIOS", NULL }), "Auto" },
 	{ "arq_sat_fast_boot", "Fast Boot", NULL, "Skips the open BIOS's intro. Applies when a game next starts.",
 		NULL, "system", CHOICES({ "Off", NULL }, { "On", NULL }), "Off" },
-	{ "arq_sat_cd_block", "CD Block", NULL,
-		"High-level models the CD block. Low-level runs the CD block's own firmware, closer to the console and much "
-		"slower; it needs cdb105.bin, cdb106.bin or ygr022.bin in the system folder, or MAME's satcdb.zip there "
-		"or in mame/bios. Applies when a game next starts.",
-		NULL, "system", CHOICES({ "High-level", NULL }, { "Low-level", NULL }), "High-level" },
 	{ "arq_sat_language", "BIOS Language", NULL, "Set with the clock, from the host's, when a game starts.",
 		NULL, "system", CHOICES({ "English", NULL }, { "German", NULL }, { "French", NULL }, { "Spanish", NULL }, { "Italian", NULL }, { "Japanese", NULL }), "English" },
+	{ "arq_sat_video_delay", "Video Delay", NULL,
+		"1 Frame shows each picture a frame later, so the CPU doesn't wait for the backgrounds to finish drawing: "
+		"faster where they're heavy, at a frame more lag. Software renderer only.",
+		NULL, "system_performance", CHOICES({ "Off", NULL }, { "1 Frame", NULL }), "Off" },
 	{ "arq_sat_renderer", "Renderer", NULL,
 		"Software draws everything on the CPU. OpenGL and Vulkan draw the sprites and polygons on the GPU too, at the "
 		"Resolution below; backgrounds other than rotating ones keep their own. Applies when a game next starts.",
@@ -260,28 +253,6 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		NULL, "video", CHOICES({ "Off", NULL }, { "On", NULL }), "Off" },
 	{ "arq_sat_rotate", "Screen Rotation", NULL, "Turns the picture, for games that can be played on a screen stood on its side.",
 		NULL, "video", { { "0", "Off" }, { "90", "90°" }, { "180", "180°" }, { "270", "270°" }, { NULL, NULL } }, "0" },
-	{ "arq_sat_video_delay", "Video Delay", NULL,
-		"1 Frame shows each picture a frame later, so the CPU doesn't wait for the backgrounds to finish drawing: "
-		"faster where they're heavy, at a frame more lag. Software renderer only.",
-		NULL, "video", CHOICES({ "Off", NULL }, { "1 Frame", NULL }), "Off" },
-	{ "arq_sat_backup_size", "Backup Cartridge Size", NULL,
-		"The backup memory cartridge's size. Each size keeps its own file. Applies when a game next starts.",
-		NULL, "saves", CHOICES({ "512 KB", NULL }, { "1 MB", NULL }, { "2 MB", NULL }, { "4 MB", NULL }), "512 KB" },
-	{ "arq_sat_shared_system", "Shared System Memory", NULL,
-		"On keeps the console's own backup memory in one file for every game, arqSAT.bkr in the saves folder, "
-		"instead of each game's save file. Applies when a game next starts.",
-		NULL, "saves", CHOICES({ "Off", NULL }, { "On", NULL }), "Off" },
-	{ "arq_sat_shared_cart", "Shared Cartridge Memory", NULL,
-		"On keeps the backup cartridge in one file for every game, arqSAT.bcr in the saves folder, instead of "
-		"one for each game. Applies when a game next starts.",
-		NULL, "saves", CHOICES({ "Off", NULL }, { "On", NULL }), "Off" },
-	{ "arq_sat_export_saves", "Export Saves", NULL,
-		"On writes each save as a .BUP file, when it changes, to arqSAT/Export in the saves folder.",
-		NULL, "saves", CHOICES({ "Off", NULL }, { "On", NULL }), "Off" },
-	{ "arq_sat_import_saves", "Import Saves", NULL,
-		"On adds the .BUP saves in arqSAT/Import in the saves folder when a game starts, those whose names "
-		"aren't in backup memory yet: to the console's memory, or the cartridge's when it's full.",
-		NULL, "saves", CHOICES({ "Off", NULL }, { "On", NULL }), "Off" },
 	{ "arq_sat_multitap_1", "Multitap (Port 1)", NULL, "Six players on the first port. Applies when a game next starts.",
 		NULL, "input", CHOICES({ "Off", NULL }, { "On", NULL }), "Off" },
 	{ "arq_sat_multitap_2", "Multitap (Port 2)", NULL, "Six players on the second port. Applies when a game next starts.",
@@ -300,6 +271,36 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 	{ "arq_sat_midframe_input", "Mid-frame Input", NULL,
 		"On reads the controllers again in each frame's vertical blank, as Mednafen does: a little less lag in some games.",
 		NULL, "input", CHOICES({ "Off", NULL }, { "On", NULL }), "Off" },
+	{ "arq_sat_archives", "Archives", NULL,
+		"How a disc in a .zip or .7z is read. In Place reads it from the archive as it is (a .7z, or a CHD "
+		"inside, goes to RAM). RAM refuses a disc it has no room for; Compressed RAM needs about a quarter "
+		"less. Applies when a game next starts.",
+		NULL, "media", { { "In Place", NULL }, { "RAM", NULL }, { "RAM, compressed", "Compressed RAM" }, { "Storage", NULL }, { NULL, NULL } }, "In Place" },
+	{ "arq_sat_cd_block", "CD Block", NULL,
+		"High-level models the CD block. Low-level runs the CD block's own firmware, closer to the console and much "
+		"slower; it needs cdb105.bin, cdb106.bin or ygr022.bin in the system folder, or MAME's satcdb.zip there "
+		"or in mame/bios. Applies when a game next starts.",
+		NULL, "media", CHOICES({ "High-level", NULL }, { "Low-level", NULL }), "High-level" },
+	{ "arq_sat_cart", "Cartridge", NULL, "Auto gives a game the cartridge it's known to need, else backup memory. Applies when a game next starts.",
+		NULL, "media", CHOICES({ "Auto", NULL }, { "None", NULL }, { "Backup Memory", NULL }, { "1 MB RAM", NULL }, { "4 MB RAM", NULL }, { "16 MB RAM", NULL }), "Auto" },
+	{ "arq_sat_backup_size", "Backup Cartridge Size", NULL,
+		"The backup memory cartridge's size. Each size keeps its own file. Applies when a game next starts.",
+		NULL, "media", CHOICES({ "512 KB", NULL }, { "1 MB", NULL }, { "2 MB", NULL }, { "4 MB", NULL }), "512 KB" },
+	{ "arq_sat_shared_system", "Shared System Memory", NULL,
+		"On keeps the console's own backup memory in one file for every game, arqSAT.bkr in the saves folder, "
+		"instead of each game's save file. Applies when a game next starts.",
+		NULL, "media", CHOICES({ "Off", NULL }, { "On", NULL }), "Off" },
+	{ "arq_sat_shared_cart", "Shared Cartridge Memory", NULL,
+		"On keeps the backup cartridge in one file for every game, arqSAT.bcr in the saves folder, instead of "
+		"one for each game. Applies when a game next starts.",
+		NULL, "media", CHOICES({ "Off", NULL }, { "On", NULL }), "Off" },
+	{ "arq_sat_export_saves", "Export Saves", NULL,
+		"On writes each save as a .BUP file, when it changes, to arqSAT/Export in the saves folder.",
+		NULL, "media", CHOICES({ "Off", NULL }, { "On", NULL }), "Off" },
+	{ "arq_sat_import_saves", "Import Saves", NULL,
+		"On adds the .BUP saves in arqSAT/Import in the saves folder when a game starts, those whose names "
+		"aren't in backup memory yet: to the console's memory, or the cartridge's when it's full.",
+		NULL, "media", CHOICES({ "Off", NULL }, { "On", NULL }), "Off" },
 	{ NULL, NULL, NULL, NULL, NULL, NULL, { { NULL, NULL } }, NULL },
 };
 static struct retro_core_options_v2 options = { categories, optionDefinitions };
