@@ -46,7 +46,7 @@ for speed on low-end ARM devices.
      in Balanced, 256 in Fast) on its own bus time, and Fast reads the work RAMs and BIOS without
      the data cache. Pi 5, three discs: Exact 135/173/148 fps, Balanced 165/206/182, Fast 175/217/194.
      On those discs Balanced gives Exact's pictures and Fast the same scenes a frame or two apart;
-     sound and save states hold up in both. Over the first 20 seconds of all 125 discs, Balanced
+     sound and save states hold up in both. Over the first 20 seconds of every disc tested, Balanced
      gives Exact's pictures on 116 and the same scenes on the other 9; Fast gives the same scenes on
      all, a fade or a frame apart, none broken.
    - Not done: VDP1 drawn on a thread. Its commands' timing comes out of the pixel loop (clipping,
@@ -56,6 +56,7 @@ for speed on low-end ARM devices.
 
 ## Test kit
 
-- BIOS: `sega_101.bin` (JP), `mpr-17933.bin` (US/EU) in `~/Emulation/bios`.
-- Games: a library of Saturn discs (132, as CHDs), North American and Japanese.
-- Reference core: Beetle Saturn from the ROCKNIX build tree (`beetle-saturn-lr-fcb42b6`).
+- BIOS: the console's, `sega_101.bin` (Japan) and `mpr-17933.bin` (North America and Europe), and
+  arqSAT's open BIOS.
+- Games: Saturn discs from North America, Europe and Japan.
+- Reference core: Beetle Saturn (Mednafen).
