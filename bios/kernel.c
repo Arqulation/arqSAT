@@ -256,9 +256,6 @@ uint32_t slaveMain(void)
 	MCR = 0xA55A0070;
 	ICR = 0;
 	TIER = 0x80;
-	// A timer trigger from the master can come while the slave starts; a game finds the flags clear.
-	(void) FTCSR;
-	FTCSR = 0;
 	IPRA = 0;
 	IPRB = 0x0F00;
 	VCRA = 0x6061;
@@ -270,5 +267,15 @@ uint32_t slaveMain(void)
 	VCRDMA1 = 0x6C;
 	VCRDIV = 0x6E;
 	__asm__ volatile("ldc %0, vbr" : : "r"(WRAM + 0x400));
+	// The console's slave reaches the game about 0x790 timer counts after its reset; some games race it.
+	for (;;) {
+		const unsigned high = FRCH;
+		if (((high << 8) | FRCL) >= 0x790) {
+			break;
+		}
+	}
+	// A timer trigger from the master can come while the slave starts; a game finds the flags clear.
+	(void) FTCSR;
+	FTCSR = 0;
 	return SLAVE_ENTRY;
 }
