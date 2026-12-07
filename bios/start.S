@@ -68,8 +68,8 @@ _cdPlayerEntry:
 	bra 2b
 	nop
 
-/* The slave on the stack the game gave it (0x060002AC, else the one IP.BIN gave), set up by slaveMain,
-   which returns where to go (0: nowhere yet), with interrupts on. */
+/* The slave on the stack the game gave it (0x060002AC, else the one IP.BIN gave, else 0x06001000), set
+   up by slaveMain, which returns where to go (0: nowhere yet), with interrupts on. */
 slave:
 	mov.l .Lslavesp, r0
 	mov.l @r0, r15
@@ -77,6 +77,9 @@ slave:
 	bf 1f
 	mov.l .Lslavestack, r0
 	mov.l @r0, r15
+	tst r15, r15
+	bf 1f
+	mov.l .Lslavedefault, r15
 1:	mov.l .LslaveMain, r0
 	jsr @r0
 	nop
@@ -90,8 +93,26 @@ slave:
 	bf 2f
 	bra _idle
 	nop
-2:	jmp @r0
-	nop
+	/* The console starts the slave's game code with the entry in r7 and every other register 0. */
+2:	mov r0, r7
+	mov #0, r0
+	lds r0, pr
+	lds r0, mach
+	lds r0, macl
+	mov #0, r1
+	mov #0, r2
+	mov #0, r3
+	mov #0, r4
+	mov #0, r5
+	mov #0, r6
+	mov #0, r8
+	mov #0, r9
+	mov #0, r10
+	mov #0, r11
+	mov #0, r12
+	mov #0, r13
+	jmp @r7
+	mov #0, r14
 
 	.align 2
 .Lbcr1:		.long 0xFFFFFFE0
@@ -100,6 +121,7 @@ slave:
 .Ldiscstack:	.long 0x06002000
 .Lslavesp:	.long 0x260002AC
 .Lslavestack:	.long 0x26000BE0
+.Lslavedefault:	.long 0x06001000
 .LbootMain:	.long _bootMain
 .LbootDisc:	.long _bootDisc
 .Lshell:	.long _shell
