@@ -14,15 +14,22 @@ _start:
 _biosFlags:
 	.long 0
 
-	/* The routines a disc's security code calls through the ROM. */
+	/* The routines a disc's security code calls through the ROM, then ones a game may call (0x5F8:
+	   unpacking, which this BIOS doesn't do). */
 	.org 0x5E4
-	.long returnNow, returnNow, returnNow
+	.long returnNow, returnNow, returnNow, returnNow, returnNow, returnNow
 
 	.text
 	.align 2
 returnNow:
 	rts
 	nop
+
+/* 0x29C (CD init, under 0 failed) and 0x28C (its progress, over 0 still going): done at once. */
+	.global _returnZero
+_returnZero:
+	rts
+	mov #0, r0
 
 /* Both SH-2s start here: BCR1's bit 15 is set on the slave. The master boots (its intro and shell on a
    stack at the top of the low work RAM, a disc from under IP.BIN's place, where nothing it loads goes);
@@ -41,11 +48,20 @@ reset:
 	mov.l .LbootDisc, r0
 	jsr @r0
 	nop
-	mov.l .Lbootstack, r15
+2:	mov.l .Lbootstack, r15
 	mov.l .Lshell, r0
 	jsr @r0
 	nop
 	bra 1b
+	nop
+
+	.global _cdPlayerEntry
+_cdPlayerEntry:
+	mov.l .Lbootstack, r15
+	mov.l .LcdPlayer, r0
+	jsr @r0
+	nop
+	bra 2b
 	nop
 
 /* The slave on the stack the game gave it (0x060002AC, else the one IP.BIN gave), set up by slaveMain,
@@ -83,6 +99,7 @@ slave:
 .LbootMain:	.long _bootMain
 .LbootDisc:	.long _bootDisc
 .Lshell:	.long _shell
+.LcdPlayer:	.long _cdPlayer
 .LslaveMain:	.long _slaveMain
 
 /* An SCU interrupt (vectors 0x40-0x4D and 0x50-0x5F): r0 and the registers a handler may change kept

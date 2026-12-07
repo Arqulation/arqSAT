@@ -80,6 +80,7 @@ enum { SMPC_MSHON = 0x00, SMPC_SSHON = 0x02, SMPC_SSHOFF = 0x03, SMPC_SNDON = 0x
 #define SLAVE_ENTRY FUNCTION(0x250)
 #define FREE_RAM FUNCTION(0x260)
 #define SLAVE_SP FUNCTION(0x2AC)
+#define AREA_FLAGS FUNCTION(0x248)
 #define CLOCK_MODE REG32(WRAM + 0x324)
 #define SCU_MASK REG32(WRAM + 0x348)
 #define BUP_VECTOR REG32(WRAM + 0x354)
@@ -137,10 +138,13 @@ void idle(void);
 void kernelInit(void);
 uint32_t slaveMain(void);
 void smpcCommand(uint8_t command);
+unsigned smpcArea(void);
+void changeClock(uint32_t mode);
 
 // cd.c: the CD block. cdRead: sectors of 2048 bytes from fad on (false: the disc didn't give them).
 enum { DISC_NONE, DISC_AUDIO, DISC_DATA, DISC_SATURN };
 void cdInit(void);
+void cdReset(void);
 int cdAuthenticate(void);
 bool cdRead(uint32_t fad, uint32_t count, void* to, uint32_t bytes);
 void cdFinish(void);
@@ -159,6 +163,10 @@ extern const volatile uint32_t biosFlags;
 // boot.c
 void bootMain(void);
 bool bootDisc(void);
+void cdPlayer(void);
+
+// start.S: cdPlayer on the boot stack, then the shell.
+void cdPlayerEntry(void);
 
 // intro.c
 void intro(void);

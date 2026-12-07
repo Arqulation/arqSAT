@@ -77,6 +77,18 @@ void smpcCommand(uint8_t command)
 	}
 }
 
+// The console's area code, from the SMPC's status.
+unsigned smpcArea(void)
+{
+	while (SMPC_SF & 1) {
+	}
+	SMPC_IREG(0) = 0x01;
+	SMPC_IREG(1) = 0x00;
+	SMPC_IREG(2) = 0xF0;
+	smpcCommand(SMPC_INTBACK);
+	return SMPC_OREG(9) & 0x0F;
+}
+
 // 0x320: r4 0 for 320 pixels across (26 MHz), else 352 (28 MHz). Back at line 56 of a picture once the
 // SMPC has changed it, with the SCU set up again after its reset.
 void changeClock(uint32_t mode)
@@ -152,7 +164,7 @@ void changeScuMask(uint32_t and, uint32_t or)
 // The table's functions through start.S, which keeps r2-r7 for them.
 extern void setPrioritiesKept(void), setScuHandlerKept(void), getScuHandlerKept(void), setVectorKept(void),
 	getVectorKept(void), changeClockKept(void), takeSemaphoreKept(void), clearSemaphoreKept(void),
-	setScuMaskKept(void), changeScuMaskKept(void), bupInitKept(void);
+	setScuMaskKept(void), changeScuMaskKept(void), bupInitKept(void), returnZero(void);
 
 static void setFunction(uint32_t at, void (*f)(void))
 {
@@ -191,10 +203,11 @@ void kernelInit(void)
 		REG32(SEMAPHORES + i) = 0;
 	}
 	setFunction(0x210, doNothing);  // power-on memory clear
-	setFunction(0x26C, doNothing);  // the CD player
+	setFunction(0x26C, cdPlayerEntry);
 	setFunction(0x274, doNothing);  // MPEG card check
 	setFunction(0x280, setPrioritiesKept);
-	setFunction(0x29C, doNothing);  // CD init
+	setFunction(0x28C, returnZero);  // CD init's progress
+	setFunction(0x29C, returnZero);  // CD init
 	setFunction(0x2DC, doNothing);
 	setFunction(0x300, setScuHandlerKept);
 	setFunction(0x304, getScuHandlerKept);

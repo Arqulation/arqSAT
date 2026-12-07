@@ -57,7 +57,7 @@ static void slaveLoad(void)
 	}
 }
 
-void bootMain(void)
+static void powerOn(void)
 {
 	CCR = 0x11;
 	BCR1 = 0xA55A03F1;
@@ -69,6 +69,25 @@ void bootMain(void)
 	memset(__bss_start, 0, (size_t) (__bss_end - __bss_start));
 	VDP2_REG(0x00) = 0x8000;
 	kernelInit();
+}
+
+// The CD player, which a game leaves for through 0x0600026C: the clock change stops the slave and the
+// sound CPU and resets VDP1, VDP2, the SCU and the sound chip (its NMI taken by the BIOS's vectors),
+// then the shell comes up as at power-on.
+void cdPlayer(void)
+{
+	setSr(0xF0);
+	kernelInit();
+	__asm__ volatile("ldc %0, vbr" : : "r"(WRAM));
+	SCU_MASK = 0xBFFF;
+	changeClock(0);
+	powerOn();
+	cdReset();
+}
+
+void bootMain(void)
+{
+	powerOn();
 	if (biosFlags & 1) {
 		cdInit();
 		return;
@@ -94,6 +113,9 @@ bool bootDisc(void)
 	uint8_t* const ip = (uint8_t*) 0x26002000;
 	cdFinish();
 	kernelInit();
+	// The area code backwards in bits 15-12, and bit 11 for a PAL area (A, C or D).
+	const unsigned area = smpcArea();
+	AREA_FLAGS = (area & 1) << 15 | (area & 2) << 13 | (area & 4) << 11 | (area & 8) << 9 | (area & 8) << 8;
 	SLAVE_STACK = be32(ip + 0xEC) ? be32(ip + 0xEC) : 0x06001000;
 
 	// The SCU's bus settings and A-bus interrupt acknowledge.

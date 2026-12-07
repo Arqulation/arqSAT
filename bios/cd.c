@@ -80,6 +80,15 @@ void cdInit(void)
 	command(0x0600, 0, 0, 0, r, 0);
 }
 
+// The CD block reset as at power-on, for after a game, which leaves its buffers and filters as it likes.
+void cdReset(void)
+{
+	uint16_t r[4];
+	cdInit();
+	command(0x0401, 0, 0, 0, r, 0);
+	await(CMOK, 600);
+}
+
 // The disc's kind, once the drive has settled (DISC_NONE with no disc or the tray open).
 int cdAuthenticate(void)
 {
