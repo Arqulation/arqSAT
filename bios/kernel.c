@@ -96,6 +96,7 @@ void changeClock(uint32_t mode)
 	CLOCK_MODE = mode;
 	SCU_AIACK = 0;
 	SCU(0xB8) = 0;
+	smpcCommand(SMPC_RESDISA);
 	smpcCommand(mode ? SMPC_CKCHG352 : SMPC_CKCHG320);
 	for (;;) {
 		(void) VDP2_REG(0x02);
@@ -118,6 +119,8 @@ void changeClock(uint32_t mode)
 	if (!(mask & 0x8000)) {
 		SCU_AIACK = 1;
 	}
+	smpcCommand(SMPC_MSHON);
+	smpcCommand(SMPC_RESENAB);
 }
 
 // 0x330: semaphore n taken, 1 when it was free.
@@ -183,6 +186,10 @@ void kernelInit(void)
 	for (unsigned i = 0; i < 5; i++) {
 		REG32(WRAM_THROUGH + 0x600 + i * 4) = defaults[i];
 	}
+	// The clock change at the console's address too: games call 0x060006B0 without the table.
+	REG32(WRAM_THROUGH + 0x6B0) = 0xD001402B;  // mov.l @(4, pc), r0; jmp @r0
+	REG32(WRAM_THROUGH + 0x6B4) = 0x00090009;  // nop; nop
+	REG32(WRAM_THROUGH + 0x6B8) = (uint32_t) changeClockKept;
 	for (uint32_t i = 0; i < 0x200; i += 4) {
 		const bool error = i == 0x10 || i == 0x18 || i == 0x24 || i == 0x28;
 		REG32(WRAM_THROUGH + i) = error ? DEFAULT_ERROR : DEFAULT_RTE;
@@ -213,7 +220,7 @@ void kernelInit(void)
 	setFunction(0x304, getScuHandlerKept);
 	setFunction(0x310, setVectorKept);
 	setFunction(0x314, getVectorKept);
-	setFunction(0x320, changeClockKept);
+	REG32(WRAM_THROUGH + 0x320) = 0x060006B0;
 	setFunction(0x330, takeSemaphoreKept);
 	setFunction(0x334, clearSemaphoreKept);
 	setFunction(0x340, setScuMaskKept);
