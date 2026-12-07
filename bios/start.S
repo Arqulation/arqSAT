@@ -60,17 +60,17 @@ slave:
 1:	mov.l .LslaveMain, r0
 	jsr @r0
 	nop
-	tst r0, r0
-	bf 2f
-	bra _idle
-	nop
-2:	stc sr, r1
+	stc sr, r1
 	mov #0xF0, r2
 	extu.b r2, r2
 	not r2, r2
 	and r2, r1
 	ldc r1, sr
-	jmp @r0
+	tst r0, r0
+	bf 2f
+	bra _idle
+	nop
+2:	jmp @r0
 	nop
 
 	.align 2
