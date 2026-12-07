@@ -618,7 +618,7 @@ void shell(void)
 	screenStart();
 	loadSaves();
 	discCheck();
-	if (st.disc == DISC_AUDIO) {
+	if (st.disc == DISC_AUDIO || st.disc == DISC_DATA) {
 		st.tab = MUSIC;
 	}
 	draw();
