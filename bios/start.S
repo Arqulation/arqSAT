@@ -14,6 +14,10 @@ _start:
 _biosFlags:
 	.long 0
 
+	/* Games start with GBR 0 and some read their DMA flags at GBR + 0xBB: they need bit 2 set. */
+	.org 0xBB
+	.byte 0x04
+
 	/* The routines a disc's security code calls through the ROM, then ones a game may call (0x5F8:
 	   unpacking, which this BIOS doesn't do). */
 	.org 0x5E4
@@ -229,9 +233,8 @@ _enterGame:
 	bf 1b
 	mov r5, r15
 	mov r4, r14
-	mov.l .Lgbr, r0
-	ldc r0, gbr
 	mov #0, r0
+	ldc r0, gbr
 	lds r0, mach
 	lds r0, macl
 	lds r0, pr
@@ -256,7 +259,6 @@ _enterGame:
 
 	.align 2
 .Lvbr:		.long 0x06000000
-.Lgbr:		.long 0x25D00000
 .Lstackfrom:	.long 0x26001000
 .Lstackto:	.long 0x26002000
 
