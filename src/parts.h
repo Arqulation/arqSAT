@@ -156,11 +156,6 @@ void CDB_SetClockRatio(uint32_t ratio);
 void CDB_ResetCD(void);
 void CDB_SetCDActive(bool active);
 void CDB_StateAction(struct StateMem* sm, bool load);
-// For the built-in BIOS: the disc in the drive (NULL: none, or the tray open), the drive state a real
-// BIOS leaves after booting it, and whether the drive has read it yet.
-struct Disc* CDB_Disc(void);
-void CDB_Booted(void);
-bool CDB_Ready(void);
 
 // SCSP and its 68000
 void SOUND_Init(void);
@@ -199,8 +194,6 @@ void CART_MapCS01(uint32_t Astart, uint32_t Aend, void (*r16)(uint32_t A, uint16
 int CART_Type(void);
 uint8_t* CART_BackupMemory(size_t* size);
 bool CART_GetClearNVDirty(void);
-// The backup cartridge's memory changed other than through the bus.
-void CART_BackupWritten(void);
 void CART_Reset(bool powering_up);
 sscpu_timestamp_t CART_Update(sscpu_timestamp_t timestamp);
 void CART_AdjustTS(int32_t delta);

@@ -54,10 +54,6 @@ static bool formatted(const uint8_t* mem, size_t size)
 	return true;
 }
 
-bool bupFormatted(const uint8_t* mem, size_t size)
-{
-	return formatted(mem, size);
-}
 
 bool bupBlank(const uint8_t* mem, size_t size)
 {
@@ -103,7 +99,8 @@ static unsigned blockList(const uint8_t* mem, size_t size, unsigned first, uint1
 	}
 }
 
-bool bupRead(const uint8_t* mem, size_t size, unsigned block, struct BupFile* f)
+// The save at block (f->data malloc'd, NULL when false: its block list is broken).
+static bool bupRead(const uint8_t* mem, size_t size, unsigned block, struct BupFile* f)
 {
 	const unsigned bs = blockSize(size);
 	uint16_t list[MOST_BLOCKS];
@@ -157,36 +154,7 @@ bool bupList(const uint8_t* mem, size_t size, void (*each)(const struct BupFile*
 	return true;
 }
 
-unsigned bupFind(const uint8_t* mem, size_t size, const char* name, unsigned from)
-{
-	if (!formatted(mem, size)) {
-		return 0;
-	}
-	const unsigned bs = blockSize(size), total = size / bs;
-	for (unsigned b = from < 2 ? 2 : from; b < total; b++) {
-		const uint8_t* p = mem + (size_t) b * bs;
-		if (!saveStarts(p)) {
-			continue;
-		}
-		for (unsigned i = 0; i < 11; i++) {
-			if (!name[i]) {
-				return b;
-			}
-			if ((uint8_t) name[i] != p[0x04 + i]) {
-				break;
-			}
-			if (i == 10) {
-				return b;
-			}
-		}
-	}
-	return 0;
-}
 
-void bupDelete(uint8_t* mem, size_t size, unsigned block)
-{
-	mem[(size_t) block * blockSize(size)] = 0;
-}
 
 static void usedBlocks(const uint8_t* mem, size_t size, uint8_t* used)
 {
@@ -204,24 +172,10 @@ static void usedBlocks(const uint8_t* mem, size_t size, uint8_t* used)
 	}
 }
 
-unsigned bupFreeBlocks(const uint8_t* mem, size_t size)
-{
-	uint8_t used[MOST_BLOCKS];
-	const unsigned total = size / blockSize(size);
-	usedBlocks(mem, size, used);
-	unsigned n = 0;
-	for (unsigned b = 0; b < total; b++) {
-		n += !used[b];
-	}
-	return n;
-}
 
-unsigned bupBlockSize(size_t size)
-{
-	return blockSize(size);
-}
 
-unsigned bupBlocksFor(size_t size, uint32_t datasize)
+// The blocks a save of datasize bytes takes.
+static unsigned bupBlocksFor(size_t size, uint32_t datasize)
 {
 	// The first block holds bs - HEAD of the list and data, the others bs - 4; the list takes 2 a block.
 	const unsigned bs = blockSize(size);

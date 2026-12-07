@@ -315,11 +315,6 @@ uint8_t* CART_BackupMemory(size_t* size)
 	return backup ? ExtBackupRAM : NULL;
 }
 
-void CART_BackupWritten(void)
-{
-	ExtBackupRAM_Dirty = true;
-}
-
 bool CART_GetClearNVDirty(void)
 {
 	bool ret = ExtBackupRAM_Dirty;

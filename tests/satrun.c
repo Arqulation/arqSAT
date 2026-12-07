@@ -2,8 +2,8 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  *
- * satrun bios frames [disc]: runs headless (bios - for the built-in one, open for the open BIOS, with SATRUN_FASTBOOT=1
- * without its intro). SATRUN_TRAY=open-close[:disc] opens the tray before one frame and closes it before
+ * satrun bios frames [disc]: runs headless (bios: open for the open BIOS, with SATRUN_FASTBOOT=1 without
+ * its intro). SATRUN_TRAY=open-close[:disc] opens the tray before one frame and closes it before
  * another, on the same disc or the one named. SATRUN_SHOTS=prefix saves pictures (PPM) at
  * SATRUN_AT=frame,frame...; ARQ_SAT_JIT=0 turns the SH-2 recompiler off (AArch64); SATRUN_THREAD=0 draws the VDP2 picture inline; SATRUN_STATE=frame saves the state there and at the end loads it, runs
  * the rest again and checks the pictures come out the same; SATRUN_PAD=from-to:mask,... holds pad 1's buttons (SMPC_SetPad's order)
@@ -497,7 +497,7 @@ int main(int argc, char** argv)
 		if (getenv("SATRUN_FASTBOOT")) {
 			bios[OPEN_BIOS_FLAGS] |= 1;
 		}
-	} else if (strcmp(argv[1], "-")) {
+	} else {
 		FILE* bf = fopen(argv[1], "rb");
 		if (!bf) {
 			fprintf(stderr, "can't read %s\n", argv[1]);

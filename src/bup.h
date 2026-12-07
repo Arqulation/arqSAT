@@ -27,18 +27,7 @@ bool bupHas(const uint8_t* mem, size_t size, const char* name);
 // False: not formatted, or no room.
 bool bupAdd(uint8_t* mem, size_t size, const struct BupFile* f);
 
-// For the BIOS's backup library. A block is the save starting there. bupFind: the first save from
-// block `from` on whose name starts with name (up to 11 characters; "" matches all), 0 for none.
-unsigned bupFind(const uint8_t* mem, size_t size, const char* name, unsigned from);
-// The save at block (f->data malloc'd, NULL when false: its block list is broken).
-bool bupRead(const uint8_t* mem, size_t size, unsigned block, struct BupFile* f);
-void bupDelete(uint8_t* mem, size_t size, unsigned block);
-unsigned bupFreeBlocks(const uint8_t* mem, size_t size);
-unsigned bupBlockSize(size_t size);
-// The blocks a save of datasize bytes takes.
-unsigned bupBlocksFor(size_t size, uint32_t datasize);
 void bupFormat(uint8_t* mem, size_t size);
-bool bupFormatted(const uint8_t* mem, size_t size);
 // Every byte 0x00, or every byte 0xFF.
 bool bupBlank(const uint8_t* mem, size_t size);
 

@@ -20,7 +20,6 @@
  * here for every game, with the slave as a coroutine instead of Mednafen's resumable loop. */
 #include "sh2.h"
 #include "sh2jit.h"
-#include "hlebios.h"
 
 #include <assert.h>
 

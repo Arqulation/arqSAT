@@ -2,9 +2,8 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  *
  * The work RAM a game finds, the slave's start, and the functions games call through the table at
- * 0x06000200. The table's layout and what each function does follow arqSAT's built-in BIOS
- * (src/hlebios.c), itself after Yabause/Kronos's emulated BIOS (Copyright 2006-2007 Theo Berkau,
- * GPL-2.0-or-later). */
+ * 0x06000200. The table's layout and what each function does follow arqSAT's former high-level BIOS,
+ * itself after Yabause/Kronos's emulated BIOS (Copyright 2006-2007 Theo Berkau, GPL-2.0-or-later). */
 #include "kernel.h"
 
 static bool master(void)

@@ -2,8 +2,8 @@
 
 This directory builds a replacement Saturn BIOS from source: a 512 KiB ROM that the emulated SH-2s
 run, as they would the console's. It is GPL-2.0-or-later. The table of functions games call and the
-state the machine is left in follow arqSAT's built-in BIOS (`src/hlebios.c`), which is based on the
-emulated BIOS of Yabause and Kronos. The intro's lettering is Chakra Petch (OFL-1.1); its sound and
+state the machine is left in follow arqSAT's former high-level BIOS, which was based on the emulated
+BIOS of Yabause and Kronos. The intro's lettering is Chakra Petch (OFL-1.1); its sound and
 reverb are generated.
 
 `NOTICE` contains the third-party notices and is embedded in the ROM, so a core containing the BIOS

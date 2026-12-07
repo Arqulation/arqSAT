@@ -3,8 +3,8 @@
  *
  * Power-on, and booting a disc: IP.BIN to 0x06002000, the first file of the root directory to where
  * IP.BIN says, then IP.BIN's code after its security code. With the intro on, the slave SH-2 checks
- * and loads the disc while it plays. The machine is left as arqSAT's built-in
- * BIOS leaves it (src/hlebios.c, after Yabause/Kronos's, Copyright 2006-2007 Theo Berkau). */
+ * and loads the disc while it plays. The machine is left as arqSAT's former high-level BIOS left it
+ * (after Yabause/Kronos's, Copyright 2006-2007 Theo Berkau). */
 #include "kernel.h"
 
 extern uint8_t __bss_start[], __bss_end[];

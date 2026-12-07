@@ -5,8 +5,8 @@ The project license is provided in ../LICENSE.
 
 Yabause and Kronos
 The table of functions games call, what each does and the state the machine is
-left in follow arqSAT's built-in BIOS (src/hlebios.c), which is based on the
-emulated BIOS of Yabause and Kronos:
+left in follow arqSAT's former high-level BIOS, which was based on the emulated
+BIOS of Yabause and Kronos:
 
 Copyright 2006-2007 Theo Berkau
 

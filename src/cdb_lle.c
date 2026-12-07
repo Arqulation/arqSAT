@@ -86,11 +86,6 @@ void CDBLLE_SetDisc(bool trayOpen, struct Disc* disc)
 	}
 }
 
-struct Disc* CDBLLE_Disc(void)
-{
-	return Disc;
-}
-
 static bool readDisc(uint32_t frameAddress)
 {
 	if (!Disc || frameAddress < 150 || frameAddress >= cdbl_tracks.lead_out)

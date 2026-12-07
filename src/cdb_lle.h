@@ -18,7 +18,6 @@ extern bool CDBLLE_Active;
 /* Runs the CD block's own firmware (64 KB) from here on, until the core is unloaded. */
 bool CDBLLE_Start(const uint8_t* rom);
 void CDBLLE_SetDisc(bool trayOpen, struct Disc* disc);
-struct Disc* CDBLLE_Disc(void);
 void CDBLLE_SetClockRatio(uint32_t soundRatio);
 sscpu_timestamp_t CDBLLE_Update(sscpu_timestamp_t timestamp);
 void CDBLLE_ResetTS(void);

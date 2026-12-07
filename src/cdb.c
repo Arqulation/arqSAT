@@ -1472,26 +1472,6 @@ static INLINE void RecalcIRQOut(void)
  SCU_SetInt(16, (bool)(HIRQ & HIRQ_Mask));
 }
 
-struct Disc* CDB_Disc(void)
-{
-	if (CDBLLE_Active)
-		return CDBLLE_Disc();
-	return Cur_CDIF;
-}
-
-void CDB_Booted(void)
-{
-	AuthDiscType = 0x04;
-	CurPosInfo.is_cdrom = true;
-	HIRQ &= ~HIRQ_DCHG;
-	RecalcIRQOut();
-}
-
-bool CDB_Ready(void)
-{
-	return DrivePhase == DRIVEPHASE_PAUSE;
-}
-
 void CDB_Reset(bool powering_up)
 {
  if(CDBLLE_Active)

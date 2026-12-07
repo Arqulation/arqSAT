@@ -13,7 +13,6 @@
 #include <strings.h>
 
 #include "cheat.h"
-#include "hlebios.h"
 #include "parts.h"
 #include "stv.h"
 #include "sh2.h"
@@ -513,9 +512,7 @@ static uint8_t SCU_SSH2VectorFetch(void)
 
 bool satInit(const uint8_t* bios, size_t biosSize, unsigned smpcArea, int cartType, const uint8_t* cartRom, size_t cartRomSize, uint32_t hacks)
 {
-	// No BIOS: the built-in one.
-	hleBios = !bios;
-	if ((bios && biosSize != 524288) || (stvGame && !bios)) {
+	if (!bios || biosSize != 524288) {
 		return false;
 	}
 	if (stvGame) {
@@ -545,12 +542,9 @@ bool satInit(const uint8_t* bios, size_t biosSize, unsigned smpcArea, int cartTy
 	const bool PAL = (smpcArea & SMPC_AREA__PAL_MASK) != 0;
 	const int32_t MasterClock = PAL ? 1734687500 : 1746818182;
 	// The BIOS as big-endian halfwords.
-	if (hleBios) {
-		hleBiosRom(BIOSROM);
-	}
 	// The ST-V's BIOS is in little-endian halfwords.
 	const unsigned hi = stvGame ? 1 : 0;
-	for (unsigned i = 0; bios && i < 262144; i++) {
+	for (unsigned i = 0; i < 262144; i++) {
 		BIOSROM[i] = (uint16_t) bios[i * 2 + hi] << 8 | bios[i * 2 + (hi ^ 1)];
 	}
 
@@ -681,9 +675,6 @@ bool satStateAction(struct StateMem* sm, bool load)
 	VDP2_StateAction(sm, load);
 	SOUND_StateAction(sm, load);
 	CART_StateAction(sm, load);
-	if (hleBios) {
-		hleBiosState(sm, load);
-	}
 	if (load) {
 		if (sm->failed) {
 			return false;
