@@ -108,7 +108,7 @@ static inline uint32_t le32(const uint8_t* p)
 
 static inline void setSr(uint32_t sr)
 {
-	__asm__ volatile("ldc %0, sr" : : "r"(sr));
+	__asm__ volatile("ldc %0, sr" : : "r"(sr) : "memory");
 }
 
 static inline uint32_t getSr(void)

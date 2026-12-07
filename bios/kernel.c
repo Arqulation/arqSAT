@@ -67,13 +67,25 @@ uint32_t getVector(uint32_t vector)
 	return REG32(getVbr() + vector * 4);
 }
 
+// SF also clears when a command a game started without setting it ends, with ours still to run: then
+// OREG31 (the last command run) isn't ours yet, so SF is set again for it.
 void smpcCommand(uint8_t command)
 {
 	while (SMPC_SF & 1) {
 	}
 	SMPC_SF = 1;
 	SMPC_COMREG = command;
-	while (SMPC_SF & 1) {
+	for (;;) {
+		const uint32_t sr = getSr();
+		setSr(sr | 0xF0);
+		if (!(SMPC_SF & 1)) {
+			if (SMPC_OREG(31) == command) {
+				setSr(sr);
+				return;
+			}
+			SMPC_SF = 1;
+		}
+		setSr(sr);
 	}
 }
 
