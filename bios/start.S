@@ -6,7 +6,7 @@
 	.section .vectors, "ax"
 	.global _start
 _start:
-	.long reset, 0x06002000, reset, 0x06002000
+	.long reset + 0x20000000, 0x06002000, reset + 0x20000000, 0x06002000
 
 	/* This ROM's name, then its settings, which an emulator may change: bit 0 set, no intro. */
 	.ascii "arqSAT open BIOS"
