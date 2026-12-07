@@ -218,6 +218,7 @@ void kernelInit(void)
 // The slave when the SMPC turns it on: started at the address the master left at 0x06000250.
 uint32_t slaveMain(void)
 {
+	CCR = 0x11;
 	BCR1 = 0xA55A03F1;
 	BCR2 = 0xA55A00FC;
 	WCR = 0xA55A5555;
