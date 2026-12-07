@@ -154,6 +154,50 @@ interrupt:
 .Lpriorities:	.long 0x06000A80
 .Lhandlers:	.long 0x06000A00
 
+/* The functions a game calls through the table at 0x06000200, with r2-r7 as the game left them: games
+   written in assembly keep values in them across a call. */
+	.macro kept f
+	.global _\f\()Kept
+	.align 2
+_\f\()Kept:
+	mov.l 1f, r1
+	bra keep
+	nop
+	.align 2
+1:	.long _\f
+	.endm
+
+	kept setPriorities
+	kept setScuHandler
+	kept getScuHandler
+	kept setVector
+	kept getVector
+	kept changeClock
+	kept takeSemaphore
+	kept clearSemaphore
+	kept setScuMask
+	kept changeScuMask
+	kept bupInit
+
+keep:
+	mov.l r2, @-r15
+	mov.l r3, @-r15
+	mov.l r4, @-r15
+	mov.l r5, @-r15
+	mov.l r6, @-r15
+	mov.l r7, @-r15
+	sts.l pr, @-r15
+	jsr @r1
+	nop
+	lds.l @r15+, pr
+	mov.l @r15+, r7
+	mov.l @r15+, r6
+	mov.l @r15+, r5
+	mov.l @r15+, r4
+	mov.l @r15+, r3
+	rts
+	mov.l @r15+, r2
+
 /* enterGame(pc, sp): the BIOS's stack under IP.BIN cleared, every other register 0, VBR the master's
    vectors, interrupts on. */
 	.global _enterGame

@@ -27,7 +27,7 @@ static void doNothing(void)
 }
 
 // 0x280: r4 0x20 words, the SCU interrupts' SR (the upper half) and masks (the lower).
-static void setPriorities(const uint32_t* table)
+void setPriorities(const uint32_t* table)
 {
 	for (unsigned i = 0; i < 0x20; i++) {
 		PRIORITIES[i] = table[i];
@@ -35,12 +35,12 @@ static void setPriorities(const uint32_t* table)
 }
 
 // 0x300 and 0x304: the handler of SCU interrupt vector (0 for none).
-static void setScuHandler(uint32_t vector, uint32_t handler)
+void setScuHandler(uint32_t vector, uint32_t handler)
 {
 	REG32(HANDLERS + vector * 4) = handler ? handler : DEFAULT_RTS;
 }
 
-static uint32_t getScuHandler(uint32_t vector)
+uint32_t getScuHandler(uint32_t vector)
 {
 	return REG32(HANDLERS + vector * 4);
 }
@@ -58,12 +58,12 @@ static uint32_t defaultVector(uint32_t vector)
 }
 
 // 0x310 and 0x314: the calling SH-2's vector (0: the BIOS's handler).
-static void setVector(uint32_t vector, uint32_t handler)
+void setVector(uint32_t vector, uint32_t handler)
 {
 	REG32(getVbr() + vector * 4) = handler ? handler : defaultVector(vector);
 }
 
-static uint32_t getVector(uint32_t vector)
+uint32_t getVector(uint32_t vector)
 {
 	return REG32(getVbr() + vector * 4);
 }
@@ -80,7 +80,7 @@ void smpcCommand(uint8_t command)
 
 // 0x320: r4 0 for 320 pixels across (26 MHz), else 352 (28 MHz). Back at line 56 of a picture once the
 // SMPC has changed it, with the SCU set up again after its reset.
-static void changeClock(uint32_t mode)
+void changeClock(uint32_t mode)
 {
 	CLOCK_MODE = mode;
 	SCU_AIACK = 0;
@@ -110,7 +110,7 @@ static void changeClock(uint32_t mode)
 }
 
 // 0x330: semaphore n taken, 1 when it was free.
-static uint32_t takeSemaphore(uint32_t n)
+uint32_t takeSemaphore(uint32_t n)
 {
 	uint32_t free;
 	__asm__ volatile("tas.b @%1\n\tmovt %0" : "=r"(free) : "r"(SEMAPHORES + n) : "t", "memory");
@@ -118,7 +118,7 @@ static uint32_t takeSemaphore(uint32_t n)
 }
 
 // 0x334
-static void clearSemaphore(uint32_t n)
+void clearSemaphore(uint32_t n)
 {
 	REG8(SEMAPHORES + n) = 0;
 }
@@ -137,18 +137,23 @@ static void setMask(uint32_t mask, uint32_t status)
 }
 
 // 0x340: the SCU interrupt mask.
-static void setScuMask(uint32_t mask)
+void setScuMask(uint32_t mask)
 {
 	setMask(mask, mask);
 }
 
 // 0x344: the mask ANDed with r4, ORed with r5.
-static void changeScuMask(uint32_t and, uint32_t or)
+void changeScuMask(uint32_t and, uint32_t or)
 {
 	setMask((SCU_MASK & and) | or, (uint32_t) (int32_t) (int16_t) and);
 }
 
 // ---- The work RAM
+
+// The table's functions through start.S, which keeps r2-r7 for them.
+extern void setPrioritiesKept(void), setScuHandlerKept(void), getScuHandlerKept(void), setVectorKept(void),
+	getVectorKept(void), changeClockKept(void), takeSemaphoreKept(void), clearSemaphoreKept(void),
+	setScuMaskKept(void), changeScuMaskKept(void), bupInitKept(void);
 
 static void setFunction(uint32_t at, void (*f)(void))
 {
@@ -189,19 +194,19 @@ void kernelInit(void)
 	setFunction(0x210, doNothing);  // power-on memory clear
 	setFunction(0x26C, doNothing);  // the CD player
 	setFunction(0x274, doNothing);  // MPEG card check
-	setFunction(0x280, (void (*)(void)) setPriorities);
+	setFunction(0x280, setPrioritiesKept);
 	setFunction(0x29C, doNothing);  // CD init
 	setFunction(0x2DC, doNothing);
-	setFunction(0x300, (void (*)(void)) setScuHandler);
-	setFunction(0x304, (void (*)(void)) getScuHandler);
-	setFunction(0x310, (void (*)(void)) setVector);
-	setFunction(0x314, (void (*)(void)) getVector);
-	setFunction(0x320, (void (*)(void)) changeClock);
-	setFunction(0x330, (void (*)(void)) takeSemaphore);
-	setFunction(0x334, (void (*)(void)) clearSemaphore);
-	setFunction(0x340, (void (*)(void)) setScuMask);
-	setFunction(0x344, (void (*)(void)) changeScuMask);
-	setFunction(0x358, (void (*)(void)) bupInit);
+	setFunction(0x300, setScuHandlerKept);
+	setFunction(0x304, getScuHandlerKept);
+	setFunction(0x310, setVectorKept);
+	setFunction(0x314, getVectorKept);
+	setFunction(0x320, changeClockKept);
+	setFunction(0x330, takeSemaphoreKept);
+	setFunction(0x334, clearSemaphoreKept);
+	setFunction(0x340, setScuMaskKept);
+	setFunction(0x344, changeScuMaskKept);
+	setFunction(0x358, bupInitKept);
 	FREE_RAM = WRAM + 0xD00;
 	REG32(WRAM + 0x348) = 0xFFFFFFFF;
 	for (unsigned i = 0; i < 0x20; i++) {
