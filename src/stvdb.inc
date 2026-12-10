@@ -754,7 +754,7 @@ static const struct StvGame StvGames[] =
    { 0x2800000, 0x0400000, STV_MAP_16BE, "bom210-13.ic5" },
   },
   0,
-  "sandr"
+  "sandor"
  },
 
  {
@@ -798,7 +798,7 @@ static const struct StvGame StvGames[] =
    { 0x1000000, 0x0400000, STV_MAP_16LE, "th-e-5.ic5" },
   },
   0,
-  "sandr"
+  "sandor"
  },
 
  // 0x0600EDBC
