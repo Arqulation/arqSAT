@@ -271,7 +271,7 @@ static __attribute__((cold)) void cdblChecked(void)
 
 void CDBLLE_StateAction(struct StateMem* sm, bool load)
 {
-	if (!load)
+	if (!load && sm->data)
 		cdbl_chip_settle();
 	STATE_VAR(sm, load, cdbl);
 	STATE_VAR(sm, load, HirqMask);
