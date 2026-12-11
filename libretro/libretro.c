@@ -188,7 +188,7 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 	{ "arq_sat_mode", "Mode", NULL,
 		"Exact follows the hardware's timing. Balanced and Fast loosen it for speed. Turbo is inaccurate: it drops "
 		"timing the others keep. Applies when a game next starts.",
-		NULL, "system", CHOICES({ "Exact", NULL }, { "Balanced", NULL }, { "Fast", NULL }, { "Fastest", "Turbo" }), "Exact" },
+		NULL, "system", CHOICES({ "Exact", NULL }, { "Balanced", NULL }, { "Fast", NULL }, { "Fastest", "Turbo" }), "Fast" },
 	{ "arq_sat_region", "System Region", "Region", "Auto takes the disc's. Applies when a game next starts.",
 		NULL, "system", CHOICES({ "Auto", NULL }, { "Japan", NULL }, { "North America", NULL }, { "Europe", NULL }), "Auto" },
 	{ "arq_sat_bios", "BIOS", NULL,
@@ -1285,7 +1285,7 @@ bool retro_load_game(const struct retro_game_info* info)
 			return false;
 		}
 	}
-	satMode = satModeNamed(option("arq_sat_mode"));
+	satMode = option("arq_sat_mode") ? satModeNamed(option("arq_sat_mode")) : SAT_MODE_FAST;
 	CDBLLE_Active = false;
 	if (optionOn("arq_sat_cd_block", "Low-level")) {
 		uint8_t* cdbRom = readCdBlockRom();
