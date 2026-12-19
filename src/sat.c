@@ -75,7 +75,7 @@ static __attribute__((noinline, cold)) void FtiPulse(unsigned c)
 	sh2SetFTI(&CPU[c], true);
 	sh2SetFTI(&CPU[c], false);
 	if (c) {
-		CPU[0].jit_turn_until = CPU[0].timestamp;
+		sh2Signal();
 	}
 }
 
