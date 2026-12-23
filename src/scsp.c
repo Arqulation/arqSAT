@@ -1975,8 +1975,9 @@ void SOUND_Init(void)
 {
 	SndWait();
 	SndAsync = false;
-	// (ARQ_SAT_SOUNDTHREAD=0 keeps the sound side on the emulation's thread.)
-	SndAllowed = satMode <= SAT_MODE_FAST && usableCores() >= 3 && !(getenv("ARQ_SAT_SOUNDTHREAD") && !atoi(getenv("ARQ_SAT_SOUNDTHREAD")));
+	// (Not in Turbo with two cores: the drawing has more use for the second. ARQ_SAT_SOUNDTHREAD=0 keeps
+	// the sound side on the emulation's thread.)
+	SndAllowed = satMode <= SAT_MODE_FAST && usableCores() >= (satMode == SAT_MODE_FAST ? 2 : 3) && !(getenv("ARQ_SAT_SOUNDTHREAD") && !atoi(getenv("ARQ_SAT_SOUNDTHREAD")));
 	memset(IBuffer, 0, sizeof(IBuffer));
 	IBufferCount = 0;
 	run_until_time = 0;

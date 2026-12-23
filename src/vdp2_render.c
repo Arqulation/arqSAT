@@ -3395,7 +3395,7 @@ static _Alignas(64) atomic_uint_least32_t WQ_Tail;
 static _Alignas(64) atomic_uint_least32_t WQ_Head;
 _Static_assert(!(WQ_SIZE & (WQ_SIZE - 1)), "WQ_SIZE a power of two");
 static bool DoBusyWait;
-// Off with fewer than four cores to run on: the drawing thread and the emulation sleep while they wait
+// Off with only one or two cores to run on: the drawing thread and the emulation sleep while they wait
 // for each other, where they'd otherwise spin on a core that another of the threads needs.
 static bool MaySpin = true;
 static sem_t WakeupSem;
@@ -3583,7 +3583,7 @@ void VDP2REND_Init(bool IsPAL)
 	atomic_store_explicit(&DrawCounter, 0, memory_order_release);
 	const int cores = usableCores();
 	HelperWanted = cores >= 4;
-	MaySpin = cores >= 4;
+	MaySpin = cores >= 3;
 	if (!RThreadStarted) {
 		sem_init(&WakeupSem, 0, 0);
 		sem_init(&FrameSem, 0, 0);
