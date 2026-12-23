@@ -23,8 +23,8 @@
 #include <sched.h>
 #include <stdatomic.h>
 #include <stdlib.h>
-#include <unistd.h>
 
+#include "cores.h"
 #include "parts.h"
 #include "vdp1_gl.h"
 #include "sh2.h"
@@ -1958,7 +1958,7 @@ void VDP1_Init(void)
 	SS_SetPhysMemMap(0x05C00000, 0x05C7FFFF, VRAM, sizeof(VRAM), true);
 	// (ARQ_SAT_VDP1THREAD=0 keeps the drawing on the emulation's thread, with the same results.)
 	V1Allowed = satMode == SAT_MODE_TURBO;
-	V1Threaded = sysconf(_SC_NPROCESSORS_ONLN) >= 3 && !(getenv("ARQ_SAT_VDP1THREAD") && !atoi(getenv("ARQ_SAT_VDP1THREAD")));
+	V1Threaded = usableCores() >= 3 && !(getenv("ARQ_SAT_VDP1THREAD") && !atoi(getenv("ARQ_SAT_VDP1THREAD")));
 	vb_status = false;
 	hb_status = false;
 	lastts = 0;

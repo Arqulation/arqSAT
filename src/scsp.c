@@ -22,8 +22,8 @@
 #include <stdlib.h>
 #include <stdatomic.h>
 #include <time.h>
-#include <unistd.h>
 
+#include "cores.h"
 #include "m68k.h"
 #include "parts.h"
 #include "stv.h"
@@ -1976,7 +1976,7 @@ void SOUND_Init(void)
 	SndWait();
 	SndAsync = false;
 	// (ARQ_SAT_SOUNDTHREAD=0 keeps the sound side on the emulation's thread.)
-	SndAllowed = satMode <= SAT_MODE_FAST && sysconf(_SC_NPROCESSORS_ONLN) >= 3 && !(getenv("ARQ_SAT_SOUNDTHREAD") && !atoi(getenv("ARQ_SAT_SOUNDTHREAD")));
+	SndAllowed = satMode <= SAT_MODE_FAST && usableCores() >= 3 && !(getenv("ARQ_SAT_SOUNDTHREAD") && !atoi(getenv("ARQ_SAT_SOUNDTHREAD")));
 	memset(IBuffer, 0, sizeof(IBuffer));
 	IBufferCount = 0;
 	run_until_time = 0;
