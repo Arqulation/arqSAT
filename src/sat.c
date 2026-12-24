@@ -662,6 +662,22 @@ static __attribute__((cold)) void busLoaded(void)
 	// (SH7095_DB, the last value on the data bus, can be any 32 bits.)
 }
 
+// Exact and Balanced keep the two instructions an SH-2 fetched last (IBuffer) and take the second from
+// there; Fast and Turbo fetch each from memory, and leave the buffer and the cache as they were long
+// before. A state of theirs would run an old instruction in Exact at once, and games stopped. The one in
+// the pipeline is one of the two in Exact and Balanced, so where it isn't, the state is another mode's:
+// both are fetched again, and the cache starts empty.
+static __attribute__((cold)) void fetchLoaded(struct Sh2* c)
+{
+	const uint32_t last = (c->PC - 2) & ~1u;
+	// (Balanced's recompiled code keeps the buffer only where the next fetch is from it.)
+	if (satMode < SAT_MODE_BALANCED || (satMode == SAT_MODE_BALANCED && (last & 2)) || c->Pipe_IF == (uint16_t) (last & 2 ? c->IBuffer : c->IBuffer >> 16)) {
+		return;
+	}
+	c->IBuffer = sh2JitFetchWord(c, last & ~2u) << 16 | sh2JitFetchWord(c, last | 2);
+	sh2CachePurge(c);
+}
+
 // Where the cart's type is in a state, from its start (set by each save or measure).
 static size_t CartTypeAt;
 
@@ -741,6 +757,9 @@ bool satStateAction(struct StateMem* sm, bool load)
 		if (sm->failed) {
 			return false;
 		}
+		// (All memory code can run from is there now, the cart's too.)
+		fetchLoaded(&CPU[0]);
+		fetchLoaded(&CPU[1]);
 		BackupRAM_Dirty = true;
 		if (!RestoreEvents(times, order)) {
 			InitEvents();
