@@ -196,7 +196,7 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"Auto uses the BIOS file in the system folder, or arqSAT's own open BIOS when there's none. Applies when a "
 		"game next starts.",
 		NULL, "system", CHOICES({ "Auto", NULL }, { "Open BIOS", NULL }), "Auto" },
-	{ "arq_sat_fast_boot", "Fast Boot", NULL, "Skips the open BIOS's intro. Applies when a game next starts.",
+	{ "arq_sat_fast_boot", "Fast Boot", NULL, "Skips the BIOS's intro. Applies when a game next starts.",
 		NULL, "system", CHOICES({ "Off", NULL }, { "On", NULL }), "Off" },
 	{ "arq_sat_language", "BIOS Language", NULL, "Set with the clock, from the host's, when a game starts.",
 		NULL, "system", CHOICES({ "English", NULL }, { "German", NULL }, { "French", NULL }, { "Spanish", NULL }, { "Italian", NULL }, { "Japanese", NULL }), "English" },
@@ -1134,6 +1134,8 @@ static void pictureGiven(GfxTexture* picture)
 	}
 }
 
+static bool skipIntro;  // Fast Boot with a BIOS file
+
 bool retro_load_game(const struct retro_game_info* info)
 {
 	const bool noDisc = !info || !info->path || !info->path[0];
@@ -1221,6 +1223,8 @@ bool retro_load_game(const struct retro_game_info* info)
 			bios = NULL;
 		}
 	}
+	// (A BIOS file ends its intro itself, and starts the game, when X, Y, Z, L or R is pressed; at the others it opens its menu.)
+	skipIntro = bios && !stv && game.saturn && optionOn("arq_sat_fast_boot", "On");
 	if (!bios) {
 		// arqSAT's own (bios/), its intro left out for Fast Boot.
 		if (!open) {
@@ -1282,6 +1286,9 @@ bool retro_load_game(const struct retro_game_info* info)
 	free(rom);
 	if (!ok) {
 		return false;
+	}
+	if (skipIntro) {
+		satAwaitDisc();
 	}
 	static const char* const languages[] = { "English", "German", "French", "Spanish", "Italian", "Japanese" };
 	uint8_t lang = 0;
@@ -1563,6 +1570,9 @@ void retro_run(void)
 
 void retro_reset(void)
 {
+	if (skipIntro) {
+		satAwaitDisc();
+	}
 	SS_Reset(false);
 }
 
