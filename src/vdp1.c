@@ -674,7 +674,7 @@ static const TexFetchFn TexFetchTab[0x20] = {
 // DrawLine() for the most common lines, all of the line at a time: its texels, then their shading, eight
 // at once, then the pixels. The same pixels, cycles and state as DrawLine()'s. Only for whole lines in the
 // 16-bit frame buffer that neither read it nor mesh, and too short to be suspended.
-enum { QUICK_MOST = 490 };
+enum { QUICK_MOST = 490, QUICK_SEEN = 520 };  // Steps of a line no longer than can be suspended; and of one inside the clip
 
 typedef int16_t QuickS __attribute__((vector_size(16)));
 typedef uint16_t QuickU __attribute__((vector_size(16)));
@@ -829,6 +829,26 @@ static INLINE int32_t QuickBefore(const int32_t count, const int32_t error, cons
 	return need <= inc ? 0 : need > most * inc ? most : (need + inc - 1) / inc - 1;
 }
 
+// A line's steps through a box: how many before the one that comes in, and before the one that goes out again.
+struct QuickSpan {
+	int32_t lead, out;
+};
+
+struct QuickPath {
+	int32_t along, alongInc, across, acrossInc, error, inc, adj, steps;
+};
+
+static INLINE struct QuickSpan QuickThrough(const struct QuickPath* p, const int32_t from, const int32_t to, const int32_t low, const int32_t high)
+{
+	const bool up = p->alongInc > 0, over = p->acrossInc > 0;
+	const int32_t in = QuickBefore(over ? low - p->across : p->across - high, p->error, p->inc, p->adj, p->steps);
+	const int32_t out = QuickBefore(over ? high - p->across + 1 : p->across - low + 1, p->error, p->inc, p->adj, p->steps);
+	struct QuickSpan s;
+	s.lead = MIN(p->steps, MAX(in, up ? from - p->along : p->along - to));
+	s.out = MAX(s.lead, MIN(out, up ? to - p->along + 1 : p->along - from + 1));
+	return s;
+}
+
 struct QuickLine {
 	uint32_t xy, error;
 	int32_t at;  // xy's place in the frame buffer, for a line that's all inside
@@ -921,14 +941,26 @@ static bool QuickMode(const uint16_t mode, const bool textured, const bool opaqu
 	return !(FBCR & FBCR_DIE) && !(TVMR & TVMR_8BPP) && !(mode & 0x8101) && (mode & 0x600) != 0x600 && (textured || opaque);
 }
 
-// The line SetupDrawLine() has set up. Returns its cycles, or -1 with nothing done: it's one for DrawLine().
-static int32_t QuickLineDraw(const uint16_t mode, const bool textured)
+// Gouraud shading n steps on.
+static INLINE void QuickShadeOver(struct Gouraud* g, const int32_t n)
+{
+	g->g += n * g->intinc;
+	for (unsigned cc = 0; cc < 3; cc++) {
+		const int32_t total = g->error[cc] - n * g->error_inc[cc], over = QuickOver(-total - 1, g->error_adj[cc]);
+		g->g += over * g->ginc[cc];
+		g->error[cc] = total + over * g->error_adj[cc];
+	}
+}
+
+// The line SetupDrawLine() has set up, or as much as there is before it's suspended (*suspended, with what
+// DrawLine() goes on from). Returns its cycles, or -1 with nothing done: it's one for DrawLine().
+static int32_t QuickLineDraw(const uint16_t mode, const bool textured, bool* suspended)
 {
 	const struct line_inner_data* const lid = &LineInnerData;
 	const bool gouraud = mode & 0x4, user = mode & 0x400, ECD = mode & 0x80, SPD = mode & 0x40;
 	const int32_t longer = -((int32_t) lid->error_adj >> (32 - 13)) / 2, shorter = ((int32_t) lid->error_inc >> (32 - 13)) / 2;
 	// (4096 reads as 0 here, with an error that isn't.)
-	if (longer < 0 || longer >= QUICK_MOST || shorter < 0 || (!longer && (lid->error || lid->error_inc))) {
+	if (longer < 0 || longer >= 2047 || shorter < 0 || (!longer && (lid->error || lid->error_inc))) {
 		return -1;
 	}
 	struct QuickLine q = { lid->xy, lid->error, 0, true };
@@ -948,11 +980,14 @@ static int32_t QuickLineDraw(const uint16_t mode, const bool textured)
 	if (!inside && textured && !ECD) {
 		return -1;  // (Texels past where it stops would be looked at for end codes.)
 	}
+	if (inside && longer + shorter >= 2 * QUICK_MOST) {
+		return -1;
+	}
 	if (inside) {
 		q.at = y0 * 512 + x0 - (sign_x_to_s32(11, lid->xy_inc[0]) + sign_x_to_s32(11, lid->xy_inc[0] >> 16) * 512);
 	}
-	uint16_t pix[QUICK_MOST + 8] __attribute__((aligned(16)));
-	uint8_t clear[QUICK_MOST];
+	uint16_t pix[QUICK_SEEN + 8] __attribute__((aligned(16)));
+	uint8_t clear[QUICK_SEEN];
 	const uint8_t* const cleared = textured && !(ECD && SPD) ? clear : NULL;
 	struct VileTex t = lid->t;
 	uint32_t texel = lid->texel;
@@ -963,22 +998,50 @@ static int32_t QuickLineDraw(const uint16_t mode, const bool textured)
 	}
 	// Where one that isn't all inside comes in and goes out again: the steps before are gone over at once, and
 	// the one after goes out. (Its corners are inside only if they're next to a step that is, or in that one.)
-	bool pieces = false;
+	bool pieces = false, stop = false;
 	int32_t out = steps, rest = 0;
 	const int32_t inc = (int32_t) lid->error_inc >> (32 - 13), adj = 2 * longer, cmp = lid->error_cmp >> (32 - 13);
-	if (!inside && longer && (!user || ((UserClipX1 & 0x3FF) == right && (UserClipY1 & 0x3FF) == bottom)) && (user || ((SysClipX & 0x3FF) == right && (SysClipY & 0x3FF) == bottom))) {
+	int32_t seen = inside ? -1 : 0, unseen = inside ? steps : 0;
+	if (!inside && longer) {
 		const int32_t sx = sign_x_to_s32(11, x0), sy = sign_x_to_s32(11, y0);
 		const int32_t alongInc = sign_x_to_s32(11, wide ? lid->xy_inc[0] : lid->xy_inc[0] >> 16);
 		const int32_t acrossInc = sign_x_to_s32(11, wide ? lid->xy_inc[1] >> 16 : lid->xy_inc[1]);
-		if (MAX(abs(sx), abs(sy)) + longer < 1024) {
-			const int32_t along = wide ? sx : sy, across = wide ? sy : sx;
-			const int32_t from = wide ? left : top, to = wide ? right : bottom, low = wide ? top : left, high = wide ? bottom : right;
-			const int32_t e = ((int32_t) q.error >> (32 - 13)) - cmp;
-			const int32_t in2 = QuickBefore(acrossInc > 0 ? low - across : across - high, e, inc, adj, steps);
-			const int32_t out2 = QuickBefore(acrossInc > 0 ? high - across + 1 : across - low + 1, e, inc, adj, steps);
+		const int32_t along = wide ? sx : sy, across = wide ? sy : sx;
+		// (No coordinate goes round.)
+		if (MAX(abs(sx), abs(sy)) < 1024 && abs(along + longer * alongInc) < 1024 && abs(across + shorter * acrossInc) < 1024) {
+			// (Before the first step it may have gone round its 13 bits, and that step brings it back.)
+			const int32_t e = ((int32_t) (q.error + lid->error_inc) >> (32 - 13)) - inc - cmp;
+			// It stops where it leaves the user's window, if there's one, and is seen where that's in the system's
+			// and the frame buffer as well.
+			const struct QuickPath path = { along, alongInc, across, acrossInc, e, inc, adj, steps };
+			const int32_t x1c = (user ? UserClipX1 : SysClipX) & 0x3FF, y1c = (user ? UserClipY1 : SysClipY) & 0x3FF;
+			const struct QuickSpan box = wide ? QuickThrough(&path, left, x1c, top, y1c) : QuickThrough(&path, top, y1c, left, x1c);
+			const struct QuickSpan view = wide ? QuickThrough(&path, left, right, top, bottom) : QuickThrough(&path, top, bottom, left, right);
+			int32_t lead = box.lead;
 			pieces = true;
-			const int32_t lead = MIN(steps, MAX(in2, alongInc > 0 ? from - along : along - to));
-			out = MAX(lead, MIN(out2, alongInc > 0 ? to - along + 1 : along - from + 1));
+			out = box.out;
+			// (It goes on to its end if it never comes in.)
+			const int32_t gone = out > lead ? MIN(steps, out + 1) : steps;
+			if (gone + QuickOver(e + gone * inc, adj) >= VDP1_SuspendResumeThreshold) {
+				// The first step with that many cycles is where it's suspended, unless it's the last one.
+				int32_t k = VDP1_SuspendResumeThreshold * adj / (adj + inc);
+				while (k > 1 && k - 1 + QuickOver(e + (k - 1) * inc, adj) >= VDP1_SuspendResumeThreshold) {
+					k--;
+				}
+				while (k + QuickOver(e + k * inc, adj) < VDP1_SuspendResumeThreshold) {
+					k++;
+				}
+				if (k < gone) {
+					if (k > lead && out == lead) {
+						return -1;  // (A corner alone may have come in, and it'd have stopped there.)
+					}
+					stop = true;
+					steps = k;
+					lead = MIN(lead, k);
+					out = MIN(out, k);
+				}
+			}
+			const int32_t gap = lead;
 			if (lead) {
 				const int32_t over = QuickOver(e + lead * inc, adj);
 				q.error += (uint32_t) (lead * inc - over * adj) << (32 - 13);
@@ -995,17 +1058,23 @@ static int32_t QuickLineDraw(const uint16_t mode, const bool textured)
 						texel = LineData.tffn(t.t);
 					}
 				}
-				for (unsigned cc = 0; gouraud && cc < 3; cc++) {
-					const int32_t total = g.error[cc] - lead * g.error_inc[cc], n = QuickOver(-total - 1, g.error_adj[cc]);
-					g.g += n * g.ginc[cc] + (cc ? 0 : lead * g.intinc);
-					g.error[cc] = total + n * g.error_adj[cc];
+				if (gouraud) {
+					QuickShadeOver(&g, lead);
 				}
 			}
 			rest = MAX(0, steps - (out + 1));
 			steps -= rest;
+			if (steps > QUICK_SEEN) {
+				return -1;
+			}
+			seen = MAX(0, view.lead - gap);
+			unseen = MAX(seen, view.out - gap);
 		}
 	}
-	bool done = false, came = false;
+	if (!inside && !pieces && longer >= QUICK_MOST) {
+		return -1;
+	}
+	bool done = false;
 	if (textured) {
 		const int got = steps ? QuickTexelTab[(mode >> 3) & 0x1F](&t, &texel, pix, clear, steps) : 0;
 		steps = got;
@@ -1024,17 +1093,11 @@ static int32_t QuickLineDraw(const uint16_t mode, const bool textured)
 		}
 	}
 	for (int at = 0, n; at < steps && !done; at += n) {
-		n = steps - at;
-		bool within = inside;
-		if (pieces) {
-			// (The first step's corner may be outside still.)
-			within = came && out > 0;
-			n = within ? MIN(n, out) : 1;
-			out -= n;
-			came = true;
-			if (within) {
-				q.at = (q.xy >> 16) * 512 + (q.xy & 0x7FF);
-			}
+		// (The first step that's seen may have a corner that isn't.)
+		const bool within = at > seen && at < unseen;
+		n = (within ? MIN(steps, unseen) : at <= seen && seen < unseen ? MIN(steps, seen + 1) : steps) - at;
+		if (within && !inside) {
+			q.at = (q.xy >> 16) * 512 + (q.xy & 0x7FF);
 		}
 		const uint8_t* const see = cleared ? cleared + at : NULL;
 		if (within) {
@@ -1052,6 +1115,20 @@ static int32_t QuickLineDraw(const uint16_t mode, const bool textured)
 	if (rest && !done && q.drawn_ac) {
 		// (It never came in, so it goes on to its end.)
 		ret += rest + QuickOver(((int32_t) q.error >> (32 - 13)) - cmp + rest * inc, adj);
+	}
+	if (stop) {
+		LineInnerData.xy = q.xy;
+		LineInnerData.error = q.error;
+		LineInnerData.drawn_ac = q.drawn_ac;
+		if (textured) {
+			LineInnerData.texel = texel;
+			LineInnerData.t = t;
+		}
+		if (gouraud) {
+			QuickShadeOver(&g, steps);
+			LineInnerData.g = g;
+		}
+		*suspended = true;
 	}
 	return ret;
 }
@@ -1807,9 +1884,12 @@ static INLINE int32_t PrimResumeBase(const bool gourauden, const bool sprite, co
 				LineData.tex_base = tex_base + VileTexPreStep(&big_t);
 			}
 			if (!SetupDrawLine(&ret, true, sprite, mode) || !iter) {
-				const int32_t cycles = quick ? QuickLineDraw(mode, sprite) : -1;
+				const int32_t cycles = quick ? QuickLineDraw(mode, sprite, &PrimData.need_line_resume) : -1;
 				if (LIKELY(cycles >= 0)) {
 					ret += AdjustDrawTiming(cycles);
+					if (UNLIKELY(PrimData.need_line_resume)) {
+						break;
+					}
 					goto LineDrawn;
 				}
 			ResumeLine:
