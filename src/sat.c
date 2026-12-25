@@ -581,8 +581,8 @@ int32_t satEmulateFrame(struct SatFrame* frame)
 	cur_clock_div = SMPC_StartFrame(frame);
 	UpdateSMPCInput(0);
 	VDP2_StartFrame(frame, cur_clock_div == 61);
-	// (A frame starts the same after a state is loaded as when it goes on: no block left halfway.)
-	CPU[1].jit_again = NULL;
+	// (A frame starts the same after a state is loaded as when it goes on.)
+	sh2FrameStart();
 	SOUND_StartFrame();
 	cheatApply();
 
