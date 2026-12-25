@@ -1477,6 +1477,21 @@ static void picture(const struct SatFrame* f, int* w, int* h, bool copy)
 	}
 }
 
+// The displayed rectangle where it stands in the frame, if every row of it is shown as it is there at
+// width: the frontend can read it from there. NULL: a picture has to be made of it.
+static const uint32_t* pictureAsIs(const struct SatFrame* f, int width)
+{
+	if (f->interlaced && deinterlace) {
+		return NULL;
+	}
+	for (int y = f->y; y < f->y + f->h; y++) {
+		if (f->lineWidths[y] != width) {
+			return NULL;
+		}
+	}
+	return f->pixels + (size_t) f->y * f->pitch + f->x;
+}
+
 // The console's backup memory once the frontend has filled it from the game's save file: a blank one
 // formatted as a new console's, then the saves to import added.
 static void backupReady(void)
@@ -1531,7 +1546,7 @@ void retro_run(void)
 		}
 	}
 	int w, h;
-	picture(&f, &w, &h, onCpu);
+	picture(&f, &w, &h, false);
 	if (w != lastW || h != lastH) {
 		struct retro_game_geometry g = { w, h, 704 * glScale, 576 * glScale, aspect((f.interlaced ? h / 2 : h) / scale) };
 		environ_cb(RETRO_ENVIRONMENT_SET_GEOMETRY, &g);
@@ -1540,6 +1555,10 @@ void retro_run(void)
 	}
 	// Into the frontend's picture: the lines mixed on the CPU first, then the GPU's lines over them.
 	GfxTexture* const target = hw.context_type != RETRO_HW_CONTEXT_NONE ? pictureTarget(w, h) : NULL;
+	const uint32_t* const asIs = target ? NULL : pictureAsIs(&f, w);
+	if (onCpu && !asIs) {
+		picture(&f, &w, &h, true);
+	}
 	if (target && vdp1GlOn()) {
 		if (onCpu) {
 			vdp1GlShow(out, w, h, target);
@@ -1552,6 +1571,8 @@ void retro_run(void)
 	} else if (target && vdp1GlShow(out, w, h, target)) {
 		pictureGiven(target);
 		video_cb(RETRO_HW_FRAME_BUFFER_VALID, w, h, 0);
+	} else if (asIs) {
+		video_cb(asIs, w, h, f.pitch * sizeof(uint32_t));
 	} else {
 		video_cb(out, w, h, w * sizeof(uint32_t));
 	}
