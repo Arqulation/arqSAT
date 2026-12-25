@@ -1861,7 +1861,7 @@ static void RunSoundTo(const int64_t until)
 // frame starts, and when the SH-2s write its enable) they run here in Fast, while in Turbo the thread goes
 // on and the main CPU sees the interrupt a little late (SndLate).
 
-enum { SND_RING = 4096, SND_WAKE = 32, SND_LINES = 64, SND_LAG = 8, SND_SPINS = 4000 };
+enum { SND_RING = 4096, SND_WAKE = 32, SND_LINES = 64, SND_LAG = 48, SND_SPINS = 4000 };
 static struct {
 	int64_t until;  // run until (size 0), or
 	uint32_t a;     // write v (size bytes) at a
