@@ -511,6 +511,27 @@ void SS_Reset(bool powering_up)
 	CART_Reset(powering_up);
 }
 
+// "SEGA SEGASATURN " at 0x06002000.
+enum { DISC_HEADER = 0x2000 / 2 };
+
+static bool DiscAwaited;
+
+void satAwaitDisc(void)
+{
+	memset(&WorkRAMH[DISC_HEADER], 0, 16);
+	sh2CodeChanged();
+	DiscAwaited = true;
+}
+
+bool satDiscAwaited(void)
+{
+	static const uint16_t id[8] = { 0x5345, 0x4741, 0x2053, 0x4547, 0x4153, 0x4154, 0x5552, 0x4E20 };
+	if (DiscAwaited && !memcmp(&WorkRAMH[DISC_HEADER], id, sizeof(id))) {
+		DiscAwaited = false;
+	}
+	return DiscAwaited;
+}
+
 // ---- Loading and running
 
 static uint8_t SCU_MSH2VectorFetch(void)
@@ -572,6 +593,7 @@ bool satInit(const uint8_t* bios, size_t biosSize, unsigned smpcArea, int cartTy
 	InitEvents();
 	sh2JitInit(&next_event_ts);
 	SS_Reset(true);
+	DiscAwaited = false;
 	return true;
 }
 
@@ -728,7 +750,10 @@ bool satStateAction(struct StateMem* sm, bool load)
 	STATE_VAR(sm, load, times);
 	STATE_VAR(sm, load, order);
 	STATE_VAR(sm, load, SH7095_mem_timestamp);
-	STATE_VAR(sm, load, SH7095_BusLock);
+	// (The bus is never locked in a state, busLoaded(): the place holds whether the disc is awaited.)
+	uint32_t awaited = DiscAwaited;
+	STATE_VAR(sm, load, awaited);
+	DiscAwaited = awaited == 1;
 	STATE_VAR(sm, load, SH7095_DB);
 	static uint16_t Before[sizeof(WorkRAMH) / sizeof(WorkRAMH[0])];
 	if (load) {
