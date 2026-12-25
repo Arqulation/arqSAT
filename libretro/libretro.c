@@ -207,13 +207,13 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		NULL, "system", CHOICES({ "Off", NULL }, { "On", NULL }), "Off" },
 	{ "arq_sat_language", "BIOS Language", NULL, "Set with the clock, from the host's, when a game starts.",
 		NULL, "system", CHOICES({ "English", NULL }, { "German", NULL }, { "French", NULL }, { "Spanish", NULL }, { "Italian", NULL }, { "Japanese", NULL }), "English" },
-	{ "arq_sat_video_delay", "Video Delay", NULL,
-		"1 Frame shows each picture a frame later, so the CPU doesn't wait for the backgrounds to finish drawing: "
-		"faster where they're heavy, at a frame more lag. Software renderer only.",
-		NULL, "system_performance", CHOICES({ "Off", NULL }, { "1 Frame", NULL }), "Off" },
+	{ "arq_sat_video_delay", "One Frame Late", NULL,
+		"Faster when drawing is what slows the game down, for one frame more input lag: the CPU doesn't wait for the "
+		"backgrounds to finish drawing. Software renderer only.",
+		NULL, "system_performance", CHOICES({ "Off", NULL }, { "1 Frame", "On" }), "Off" },
 	{ "arq_sat_frame_ahead", "Work a Frame Ahead", NULL,
 		"On runs the console on a thread of its own, a frame ahead of what is shown, so quick frames make up for "
-		"slow ones: steadier on slow devices, at a frame more lag. Takes Video Delay's place, and Mid-frame Input "
+		"slow ones: steadier on slow devices, at a frame more lag. Takes One Frame Late's place, and Mid-frame Input "
 		"does nothing with it. Software renderer only. Applies when a game next starts.",
 		NULL, "system_performance", CHOICES({ "Off", NULL }, { "On", NULL }), "Off" },
 	{ "arq_sat_renderer", "Renderer", NULL,
