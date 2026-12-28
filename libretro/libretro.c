@@ -95,7 +95,7 @@ void retro_get_system_info(struct retro_system_info* info)
 {
 	memset(info, 0, sizeof(*info));
 	info->library_name = "arqSAT";
-	info->library_version = "1.1";
+	info->library_version = "1.2";
 	info->valid_extensions = "cue|chd|m3u|zip|7z|ccd|iso|mds|ecm";
 	info->need_fullpath = true;
 	info->block_extract = true;
