@@ -2544,11 +2544,12 @@ static INLINE void MixNeonSetup(struct MixNeon* n, const uint64_t back_pix)
 	}
 }
 
-// cc: the color calculation too, without line color or a special mode (MixIt's, with the layer under
-// the top one: the null pixel at first, and a sprite shadow pixel never).
-static INLINE bool MixNeon4(const struct MixNeon* n, const bool rbgdualen, const bool cc, const bool ccrtmd, const bool ccmd, const uint64_t* const* src, const uint32_t i, uint32_t* target)
+// cc: the color calculation too, without a special mode (MixIt's, with the layer under the top one: the
+// null pixel at first, and a sprite shadow pixel never; or with the line color, lines from lclut by lc).
+static INLINE bool MixNeon4(const struct MixNeon* n, const uint32_t* lclut, const uint8_t* lc, const uint32_t linePix, const bool rbgdualen, const bool cc, const bool ccrtmd, const bool ccmd, const uint64_t* const* src, const uint32_t i, uint32_t* target)
 {
 	uint32x4_t rank = vdupq_n_u32(7), flags = n->backFlags, rgb = n->backRgb;
+#pragma GCC unroll 6
 	for (unsigned k = rbgdualen ? 3 : 0; k < 6; k++) {
 		const uint32x4_t a = vreinterpretq_u32_u64(vld1q_u64(src[k] + i)), b = vreinterpretq_u32_u64(vld1q_u64(src[k] + i + 2));
 		const uint32x4_t f = vuzp1q_u32(a, b), c = vuzp2q_u32(a, b);
@@ -2563,24 +2564,35 @@ static INLINE bool MixNeon4(const struct MixNeon* n, const bool rbgdualen, const
 		if (vmaxvq_u32(vtstq_u32(flags, vdupq_n_u32((1u << PIX_CCE_SHIFT) | (1u << PIX_DOSHAD_SHIFT))))) {
 			return false;
 		}
-	} else if (vmaxvq_u32(vorrq_u32(vtstq_u32(flags, vdupq_n_u32(1u << PIX_DOSHAD_SHIFT)), vandq_u32(cce, vtstq_u32(flags, vdupq_n_u32(1u << PIX_LCE_SHIFT)))))) {
+	} else if (vmaxvq_u32(vtstq_u32(flags, vdupq_n_u32(1u << PIX_DOSHAD_SHIFT)))) {
 		return false;
 	} else if (vmaxvq_u32(cce)) {
-		// The layer under the top one: the back pixel when it isn't the top, else the null pixel.
-		const uint32x4_t backUnder = vcgtq_u32(rank, vdupq_n_u32(7));
-		uint32x4_t rank2 = vbslq_u32(backUnder, vdupq_n_u32(7), vdupq_n_u32(6));
-		uint32x4_t flags2 = vandq_u32(backUnder, n->backFlags), rgb2 = vandq_u32(backUnder, n->backRgb);
-		for (unsigned k = rbgdualen ? 3 : 0; k < 6; k++) {
-			const uint32x4_t a = vreinterpretq_u32_u64(vld1q_u64(src[k] + i)), b = vreinterpretq_u32_u64(vld1q_u64(src[k] + i + 2));
-			const uint32x4_t f = vuzp1q_u32(a, b), c = vuzp2q_u32(a, b);
-			const uint32x4_t r = vaddq_u32(vandq_u32(vshrq_n_u32(f, PIX_PRIO_TEST_SHIFT), vdupq_n_u32(0xFF)), vdupq_n_u32(k));
-			uint32x4_t over = vandq_u32(vcgtq_u32(r, rank2), vcltq_u32(r, rank));
-			if (k == 5) {
-				over = vbicq_u32(over, vtstq_u32(f, vdupq_n_u32(1u << PIX_DOSHAD_SHIFT)));
+		const uint32x4_t byLine = vtstq_u32(flags, vdupq_n_u32(1u << PIX_LCE_SHIFT));
+		uint32x4_t flags2 = vdupq_n_u32(linePix), rgb2 = vdupq_n_u32(0);
+		if (vminvq_u32(vorrq_u32(byLine, vmvnq_u32(cce))) == 0) {
+			// The layer under the top one: the back pixel when it isn't the top, else the null pixel.
+			const uint32x4_t backUnder = vcgtq_u32(rank, vdupq_n_u32(7));
+			uint32x4_t rank2 = vbslq_u32(backUnder, vdupq_n_u32(7), vdupq_n_u32(6));
+			flags2 = vandq_u32(backUnder, n->backFlags);
+			rgb2 = vandq_u32(backUnder, n->backRgb);
+#pragma GCC unroll 6
+			for (unsigned k = rbgdualen ? 3 : 0; k < 6; k++) {
+				const uint32x4_t a = vreinterpretq_u32_u64(vld1q_u64(src[k] + i)), b = vreinterpretq_u32_u64(vld1q_u64(src[k] + i + 2));
+				const uint32x4_t f = vuzp1q_u32(a, b), c = vuzp2q_u32(a, b);
+				const uint32x4_t r = vaddq_u32(vandq_u32(vshrq_n_u32(f, PIX_PRIO_TEST_SHIFT), vdupq_n_u32(0xFF)), vdupq_n_u32(k));
+				uint32x4_t over = vandq_u32(vcgtq_u32(r, rank2), vcltq_u32(r, rank));
+				if (k == 5) {
+					over = vbicq_u32(over, vtstq_u32(f, vdupq_n_u32(1u << PIX_DOSHAD_SHIFT)));
+				}
+				rank2 = vbslq_u32(over, r, rank2);
+				flags2 = vbslq_u32(over, f, flags2);
+				rgb2 = vbslq_u32(over, c, rgb2);
 			}
-			rank2 = vbslq_u32(over, r, rank2);
-			flags2 = vbslq_u32(over, f, flags2);
-			rgb2 = vbslq_u32(over, c, rgb2);
+		}
+		if (vmaxvq_u32(vandq_u32(byLine, cce))) {
+			const uint32_t line[4] = { lclut[lc[i]], lclut[lc[i + 1]], lclut[lc[i + 2]], lclut[lc[i + 3]] };
+			flags2 = vbslq_u32(byLine, vdupq_n_u32(linePix), flags2);
+			rgb2 = vbslq_u32(byLine, vld1q_u32(line), rgb2);
 		}
 		const uint8x16_t fore = vreinterpretq_u8_u32(rgb), sec = vreinterpretq_u8_u32(rgb2);
 		uint8x16_t mixed;
@@ -2651,7 +2663,7 @@ static INLINE void T_MixIt(const bool TA_rbgdualen, const unsigned TA_Special, c
 	for (uint32_t i = 0; LIKELY(i < w); i++) {
 #if defined(__aarch64__)
 		// (Not with the gradation, whose blur runs from pixel to pixel.)
-		if (TA_Special != MIXIT_SPECIAL_GRAD && !(i & 3) && i + 4 <= w && MixNeon4(&neon, TA_rbgdualen, TA_Special == MIXIT_SPECIAL_NONE, TA_CCRTMD, TA_CCMD, neonSrc, i, target)) {
+		if (TA_Special != MIXIT_SPECIAL_GRAD && !(i & 3) && i + 4 <= w && MixNeon4(&neon, lclut, lc, line_pix_l, TA_rbgdualen, TA_Special == MIXIT_SPECIAL_NONE, TA_CCRTMD, TA_CCMD, neonSrc, i, target)) {
 			i += 3;
 			continue;
 		}
