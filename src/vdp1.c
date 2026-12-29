@@ -893,14 +893,53 @@ static INLINE int32_t QuickPlotInside(struct QuickLine* q, const uint16_t* pix, 
 	return ret;
 }
 
+// The same in double interlace: twice as many lines, of which the frame buffer has every other one.
+static INLINE int32_t QuickPlotInterlaced(struct QuickLine* q, const uint16_t* pix, const uint8_t* clear, const int n)
+{
+	const struct line_inner_data* const lid = &LineInnerData;
+	const int32_t inc0 = sign_x_to_s32(11, lid->xy_inc[0]) + sign_x_to_s32(11, lid->xy_inc[0] >> 16) * 512;
+	const int32_t inc1 = sign_x_to_s32(11, lid->xy_inc[1]) + sign_x_to_s32(11, lid->xy_inc[1] >> 16) * 512;
+	const int32_t aa = sign_x_to_s32(11, lid->aa_xy_inc) + sign_x_to_s32(11, lid->aa_xy_inc >> 16) * 512;
+	const uint32_t error_inc = lid->error_inc, error_adj = lid->error_adj;
+	const int32_t error_cmp = lid->error_cmp;
+	const int32_t field = (FBCR & FBCR_DIL) ? 512 : 0;
+	uint16_t* const fb = FBDrawWhichPtr;
+	int32_t at = q->at;
+	uint32_t error = q->error;
+	int32_t ret = n;
+#define QUICK_PIXEL(place) \
+	{ \
+		const int32_t to = (place); \
+		if ((to & 512) == field && !(clear && clear[i])) { \
+			fb[((to >> 1) & 0x1FE00) | (to & 0x1FF)] = pix[i]; \
+		} \
+	}
+	for (int i = 0; i < n; i++) {
+		at += inc0;
+		error += error_inc;
+		if ((int32_t) error >= error_cmp) {
+			error += error_adj;
+			QUICK_PIXEL(at + aa);
+			ret++;
+			at += inc1;
+		}
+		QUICK_PIXEL(at);
+	}
+#undef QUICK_PIXEL
+	q->error = error;
+	q->at = at;
+	return ret;
+}
+
 // n steps of any other: until it leaves the clip having been inside (*done).
-static INLINE int32_t QuickPlotClipped(struct QuickLine* q, const uint16_t* pix, const uint8_t* clear, const int n, const bool user, bool* done)
+static INLINE int32_t QuickPlotClipped(struct QuickLine* q, const uint16_t* pix, const uint8_t* clear, const int n, const bool user, const bool die, bool* done)
 {
 	const struct line_inner_data* const lid = &LineInnerData;
 	const uint32_t clipo = ((SysClipY & 0x3FF) << 16) | (SysClipX & 0x3FF);
 	const uint32_t uclipo0 = ((UserClipY0 & 0x3FF) << 16) | (UserClipX0 & 0x3FF);
 	const uint32_t uclipo1 = ((UserClipY1 & 0x3FF) << 16) | (UserClipX1 & 0x3FF);
 	uint16_t* const fb = FBDrawWhichPtr;
+	const uint32_t field = (FBCR & FBCR_DIL) ? 0x10000 : 0;
 	const uint32_t inc0 = lid->xy_inc[0], inc1 = lid->xy_inc[1], aa = lid->aa_xy_inc;
 	const uint32_t error_inc = lid->error_inc, error_adj = lid->error_adj;
 	const int32_t error_cmp = lid->error_cmp;
@@ -920,8 +959,8 @@ static INLINE int32_t QuickPlotClipped(struct QuickLine* q, const uint16_t* pix,
 			out |= (clipo - at) & 0x80008000; \
 		} \
 		ret++; \
-		if (!out && !(clear && clear[i])) { \
-			fb[((at >> 7) & 0x1FE00) | (at & 0x1FF)] = pix[i]; \
+		if (!out && !(clear && clear[i]) && (!die || (at & 0x10000) == field)) { \
+			fb[((at >> (die ? 8 : 7)) & 0x1FE00) | (at & 0x1FF)] = pix[i]; \
 		} \
 	}
 	for (int i = 0; i < n; i++) {
@@ -944,7 +983,7 @@ static INLINE int32_t QuickPlotClipped(struct QuickLine* q, const uint16_t* pix,
 // Whether a primitive's lines may be drawn here (opaque: an untextured one's pixels are).
 static bool QuickMode(const uint16_t mode, const bool textured, const bool opaque)
 {
-	return !(FBCR & FBCR_DIE) && !(TVMR & TVMR_8BPP) && !(mode & 0x8101) && (mode & 0x600) != 0x600 && (textured || opaque);
+	return !(TVMR & TVMR_8BPP) && !(mode & 0x8101) && (mode & 0x600) != 0x600 && (textured || opaque);
 }
 
 // Gouraud shading n steps on.
@@ -963,7 +1002,7 @@ static INLINE void QuickShadeOver(struct Gouraud* g, const int32_t n)
 static int32_t QuickLineDraw(const uint16_t mode, const bool textured, bool* suspended)
 {
 	const struct line_inner_data* const lid = &LineInnerData;
-	const bool gouraud = mode & 0x4, user = mode & 0x400, ECD = mode & 0x80, SPD = mode & 0x40;
+	const bool gouraud = mode & 0x4, user = mode & 0x400, ECD = mode & 0x80, SPD = mode & 0x40, die = FBCR & FBCR_DIE;
 	const int32_t longer = -((int32_t) lid->error_adj >> (32 - 13)) / 2, shorter = ((int32_t) lid->error_inc >> (32 - 13)) / 2;
 	// (4096 reads as 0 here, with an error that isn't.)
 	if (longer < 0 || longer >= 2047 || shorter < 0 || (!longer && (lid->error || lid->error_inc))) {
@@ -974,7 +1013,7 @@ static int32_t QuickLineDraw(const uint16_t mode, const bool textured, bool* sus
 	const int32_t x0 = first & 0x7FF, y0 = first >> 16, x1 = lid->term_xy & 0x7FF, y1 = lid->term_xy >> 16;
 	const bool wide = lid->xy_inc[0] & 0x7FF;
 	const int32_t dx = wide ? longer : shorter, dy = wide ? shorter : longer;
-	int32_t left = 0, top = 0, right = MIN(SysClipX & 0x3FF, 511), bottom = MIN(SysClipY & 0x3FF, 255);
+	int32_t left = 0, top = 0, right = MIN(SysClipX & 0x3FF, 511), bottom = MIN(SysClipY & 0x3FF, die ? 511 : 255);
 	if (user) {
 		left = UserClipX0 & 0x3FF;
 		top = UserClipY0 & 0x3FF;
@@ -988,6 +1027,9 @@ static int32_t QuickLineDraw(const uint16_t mode, const bool textured, bool* sus
 	}
 	if (inside && longer + shorter >= 2 * QUICK_MOST) {
 		return -1;
+	}
+	if (die && inside && !shorter && wide && (y0 & 1) != (bool) (FBCR & FBCR_DIL) && lid->error_inc == 0 && (int32_t) lid->error < lid->error_cmp && (!textured || ECD)) {
+		return longer + 1;  // (A level one on a line of the other field: nothing of it is drawn.)
 	}
 	if (inside) {
 		q.at = y0 * 512 + x0 - (sign_x_to_s32(11, lid->xy_inc[0]) + sign_x_to_s32(11, lid->xy_inc[0] >> 16) * 512);
@@ -1107,15 +1149,21 @@ static int32_t QuickLineDraw(const uint16_t mode, const bool textured, bool* sus
 		}
 		const uint8_t* const see = cleared ? cleared + at : NULL;
 		if (within) {
-			ret += see ? QuickPlotInside(&q, pix + at, see, n) : QuickPlotInside(&q, pix + at, NULL, n);
+			if (die) {
+				ret += see ? QuickPlotInterlaced(&q, pix + at, see, n) : QuickPlotInterlaced(&q, pix + at, NULL, n);
+			} else {
+				ret += see ? QuickPlotInside(&q, pix + at, see, n) : QuickPlotInside(&q, pix + at, NULL, n);
+			}
 			if (!inside) {
 				q.xy = (q.at & 0x1FF) | ((uint32_t) (q.at >> 9) << 16);
 				q.drawn_ac = false;
 			}
+		} else if (die) {
+			ret += QuickPlotClipped(&q, pix + at, see, n, user, true, &done);
 		} else if (user) {
-			ret += QuickPlotClipped(&q, pix + at, see, n, true, &done);
+			ret += QuickPlotClipped(&q, pix + at, see, n, true, false, &done);
 		} else {
-			ret += QuickPlotClipped(&q, pix + at, see, n, false, &done);
+			ret += QuickPlotClipped(&q, pix + at, see, n, false, false, &done);
 		}
 	}
 	if (rest && !done && q.drawn_ac) {
