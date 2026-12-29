@@ -2052,14 +2052,15 @@ bool retro_unserialize(const void* data, size_t size)
 }
 
 // The frontend's cheats (Action Replay codes), by its index, with the widescreen codes.
-enum { USER_CHEATS = 256 };
-static char* userCheats[USER_CHEATS];
+static char** userCheats;
+static unsigned userCheatCount;
+enum { USER_CHEATS_MOST = 1 << 16 };  // (an index past this is taken for a mistake)
 
 static void cheatsApplied(void)
 {
 	cheatClear();
 	wide = wideOn && cheatWidescreen(game.sgid) ? 4.0f / 3.0f : 1;
-	for (unsigned i = 0; i < USER_CHEATS; i++) {
+	for (unsigned i = 0; i < userCheatCount; i++) {
 		if (userCheats[i] && !cheatAdd(userCheats[i]) && log_cb) {
 			log_cb(RETRO_LOG_WARN, "arqSAT: cheat %u isn't Action Replay codes (XXXXXXXX YYYY)\n", i);
 		}
@@ -2069,19 +2070,30 @@ static void cheatsApplied(void)
 void retro_cheat_reset(void)
 {
 	aheadWait();
-	for (unsigned i = 0; i < USER_CHEATS; i++) {
+	for (unsigned i = 0; i < userCheatCount; i++) {
 		free(userCheats[i]);
-		userCheats[i] = NULL;
 	}
+	free(userCheats);
+	userCheats = NULL;
+	userCheatCount = 0;
 	cheatsApplied();
 }
 
 void retro_cheat_set(unsigned index, bool enabled, const char* code)
 {
-	if (index >= USER_CHEATS) {
+	if (index >= USER_CHEATS_MOST) {
 		return;
 	}
 	aheadWait();
+	if (index >= userCheatCount) {
+		char** const more = realloc(userCheats, (index + 1) * sizeof(*userCheats));
+		if (!more) {
+			return;
+		}
+		memset(more + userCheatCount, 0, (index + 1 - userCheatCount) * sizeof(*more));
+		userCheats = more;
+		userCheatCount = index + 1;
+	}
 	free(userCheats[index]);
 	userCheats[index] = enabled && code ? strdup(code) : NULL;
 	cheatsApplied();
