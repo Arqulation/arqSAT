@@ -2325,12 +2325,13 @@ static INLINE void T_DrawSpriteData(const bool TA_HiRes, const bool TA_TPShadSel
 	spix_base_or |= (((CCCTL >> 12) & 0x7) == 0x0) << PIX_GRAD_SHIFT;
 	spix_base_or |= ((CCCTL >> 6) & 1) << PIX_LAYER_CCE_SHIFT;
 	uint64_t* const out = SprOut;
+	unsigned last = ~0u;
+	uint64_t spix = 0;
 
 	for (unsigned i = 0; LIKELY(i < w); i++) {
 		unsigned src;
 		unsigned pr = 0, cc = 0;
 		bool tp = false;
-		uint64_t spix;
 
 		src = vdp1sb[i >> TA_HiRes];
 		if (vdp1_hires8) {
@@ -2340,6 +2341,12 @@ static INLINE void T_DrawSpriteData(const bool TA_HiRes, const bool TA_TPShadSel
 				src = 0xFF00 | (src >> 8);
 			}
 		}
+		// (A dot depends on its value alone: often the one before it again.)
+		if (src == last) {
+			out[i] = spix;
+			continue;
+		}
+		last = src;
 		if (SpriteColorMode && (src & 0x8000)) {
 			spix = (uint64_t) rgb15_to_rgb24(src) << PIX_RGB_SHIFT;
 			spix |= 1u << PIX_ISRGB_SHIFT;
