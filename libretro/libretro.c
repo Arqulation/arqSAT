@@ -10,6 +10,8 @@
 #include <time.h>
 #include <dirent.h>
 #include <pthread.h>
+#include <sched.h>
+#include <stdatomic.h>
 #include <zlib.h>
 
 #include "archive.h"
@@ -737,7 +739,11 @@ static void stvEepromSave(void)
 // without it: only what is shown is a frame behind, and none of this is in the states.
 
 struct Shown {
-	uint32_t* out;  // the picture, w x h
+	uint32_t* pixels;  // what the frame is drawn into, and its lines' widths
+	int32_t* lineWidths;
+	uint32_t* out;     // for a picture that can't be shown from there (made when first needed)
+	const uint32_t* picture;
+	size_t pitch;
 	int w, h, scale;
 	bool interlaced;
 	int16_t sound[2 * 4096];
@@ -756,6 +762,7 @@ static struct Shown shown[2];
 static int aheadSlot;       // the one the thread's frame goes in
 static bool aheadPending;   // the last frame run hasn't been shown
 static bool aheadBusy, aheadQuit, aheadStarted;
+static atomic_int aheadCopies;  // the halves of aheadRam still to be copied
 static pthread_t aheadThread;
 static pthread_mutex_t aheadLock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t aheadGo = PTHREAD_COND_INITIALIZER, aheadDone = PTHREAD_COND_INITIALIZER;
@@ -1433,7 +1440,11 @@ bool retro_load_game(const struct retro_game_info* info)
 	free(pixels);
 	free(out);
 	for (int i = 0; i < 2; i++) {
+		free(shown[i].pixels);
+		free(shown[i].lineWidths);
 		free(shown[i].out);
+		shown[i].pixels = NULL;
+		shown[i].lineWidths = NULL;
 		shown[i].out = NULL;
 	}
 	free(lineWidths);
@@ -1621,12 +1632,59 @@ static void savesWatched(void)
 	}
 }
 
+// Each half of the work RAM's copy by one of the two threads; both done before either goes on.
+static void aheadCopy(const int half)
+{
+	if (!aheadRam) {
+		return;
+	}
+	memcpy(aheadRam[half], half ? WorkRAMH : WorkRAML, sizeof(WorkRAML));
+	atomic_fetch_sub_explicit(&aheadCopies, 1, memory_order_acq_rel);
+	while (atomic_load_explicit(&aheadCopies, memory_order_acquire) > 0) {
+		sched_yield();
+	}
+}
+
+// The other field's rows from the frame before (s has only the ones just drawn).
+static void aheadWeave(const struct SatFrame* f, const struct Shown* before)
+{
+	const int s = f->scale > 1 ? f->scale : 1;
+	for (int row = f->y; row < f->y + f->h; row++) {
+		if (((row / s) & 1) == f->field) {
+			continue;
+		}
+		// (The first line has no other field's row (its width is 0): this field's is shown there.)
+		const bool first = row < s && !f->lineWidths[row];
+		const uint32_t* const from = first ? f->pixels + (size_t) (row + s) * f->pitch : before->pixels + (size_t) row * f->pitch;
+		const int lw = f->lineWidths[row] = first ? f->lineWidths[row + s] : before->lineWidths[row];
+		const int n = MIN(f->x + lw, f->pitch);
+		if (n > 0) {
+			memcpy(f->pixels + (size_t) row * f->pitch, from, n * sizeof(uint32_t));
+		}
+	}
+}
+
 static void aheadFrame(struct Shown* s)
 {
 	const int scale = vdp1GlOn() ? vdp1GlScale() : 1;
-	struct SatFrame f = { pixels, 704 * scale, lineWidths, 0, 0, 0, 0, s->sound, 4096, 0, false, false, scale };
+	struct SatFrame f = { s->pixels, 704 * scale, s->lineWidths, 0, 0, 0, 0, s->sound, 4096, 0, false, false, scale };
 	satEmulateFrame(&f);
-	picture(&f, s->out, &s->w, &s->h, true);
+	if (f.interlaced && deinterlace != 1) {
+		aheadWeave(&f, s == shown ? &shown[1] : &shown[0]);
+	}
+	picture(&f, NULL, &s->w, &s->h, false);
+	s->picture = pictureAsIs(&f, s->w);
+	s->pitch = f.pitch * sizeof(uint32_t);
+	if (!s->picture) {
+		if (!s->out) {
+			s->out = malloc((size_t) 704 * 576 * glScale * glScale * sizeof(uint32_t));
+		}
+		if (s->out) {
+			picture(&f, s->out, &s->w, &s->h, true);
+		}
+		s->picture = s->out;
+		s->pitch = s->w * sizeof(uint32_t);
+	}
 	s->scale = scale;
 	s->interlaced = f.interlaced;
 	s->soundFrames = f.soundFrames;
@@ -1645,6 +1703,7 @@ static void* aheadEntry(void* arg)
 		}
 		struct Shown* const s = &shown[aheadSlot];
 		pthread_mutex_unlock(&aheadLock);
+		aheadCopy(1);
 		aheadFrame(s);
 		pthread_mutex_lock(&aheadLock);
 		aheadBusy = false;
@@ -1658,7 +1717,13 @@ static void* aheadEntry(void* arg)
 static bool aheadReady(void)
 {
 	for (int i = 0; i < 2; i++) {
-		if (!shown[i].out && !(shown[i].out = malloc((size_t) 704 * 576 * glScale * glScale * sizeof(uint32_t)))) {
+		if (!shown[i].pixels) {
+			shown[i].pixels = calloc((size_t) 704 * 576 * glScale * glScale, sizeof(uint32_t));
+		}
+		if (!shown[i].lineWidths) {
+			shown[i].lineWidths = calloc((size_t) 576 * glScale, sizeof(int32_t));
+		}
+		if (!shown[i].pixels || !shown[i].lineWidths) {
 			return false;
 		}
 	}
@@ -1685,7 +1750,7 @@ static void aheadStop(void)
 static void aheadShow(const struct Shown* s)
 {
 	geometryShown(s->w, s->h, s->scale, s->interlaced);
-	video_cb(s->out, s->w, s->h, s->w * sizeof(uint32_t));
+	video_cb(s->picture, s->w, s->h, s->pitch);
 	if (s->soundFrames > 0) {
 		audio_batch_cb(s->sound, s->soundFrames);
 	}
@@ -1698,8 +1763,10 @@ static void aheadRun(void)
 	aheadSlot ^= 1;
 	pthread_mutex_lock(&aheadLock);
 	aheadBusy = true;
+	atomic_store_explicit(&aheadCopies, 2, memory_order_relaxed);
 	pthread_cond_signal(&aheadGo);
 	pthread_mutex_unlock(&aheadLock);
+	aheadCopy(0);
 	if (before) {
 		aheadShow(before);
 	} else if (aheadSettle) {
@@ -1730,10 +1797,6 @@ void retro_run(void)
 	controlsRead();
 	if (aheadOn() && aheadReady()) {
 		savesWatched();
-		if (aheadRam) {
-			memcpy(aheadRam[0], WorkRAML, sizeof(WorkRAML));
-			memcpy(aheadRam[1], WorkRAMH, sizeof(WorkRAMH));
-		}
 		aheadRun();
 		return;
 	}
