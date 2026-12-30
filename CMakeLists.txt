@@ -3,6 +3,9 @@ project(arqSAT C)
 
 # A Mac builds for the other kind of Mac too: the processor asked for, not this one's (one at a time)
 if(APPLE AND CMAKE_OSX_ARCHITECTURES)
+	if(CMAKE_OSX_ARCHITECTURES MATCHES ";")
+		message(FATAL_ERROR "Build arqSAT for one kind of Mac at a time: CMAKE_OSX_ARCHITECTURES is arm64 or x86_64")
+	endif()
 	set(CMAKE_SYSTEM_PROCESSOR ${CMAKE_OSX_ARCHITECTURES})
 endif()
 
@@ -100,9 +103,12 @@ arqulators_spirv(arq_sat src/shaders/vdp1lines.comp src/shaders/vdp1resolve.frag
 target_link_libraries(arq_sat PUBLIC arqulators-gfx)
 set(ARQ_SAT_LINKER_LANGUAGE CXX)
 
-add_executable(satrun tests/satrun.c)
-set_target_properties(satrun PROPERTIES LINKER_LANGUAGE ${ARQ_SAT_LINKER_LANGUAGE})
-target_link_libraries(satrun arq_sat)
+if(NOT APPLE)
+	# It profiles with Linux's timers and counters
+	add_executable(satrun tests/satrun.c)
+	set_target_properties(satrun PROPERTIES LINKER_LANGUAGE ${ARQ_SAT_LINKER_LANGUAGE})
+	target_link_libraries(satrun arq_sat)
+endif()
 
 add_library(arq_sat_libretro SHARED libretro/libretro.c libretro/controls.c)
 target_link_libraries(arq_sat_libretro arq_sat arqulators-libretro)
