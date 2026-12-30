@@ -1148,6 +1148,7 @@ static INLINE void DSPStep(const unsigned step)
 
 #if defined(__aarch64__)
 #include "a64emit.h"
+#include "codemem.h"
 
 // The program compiled for AArch64: a sample's steps as straight code, the fields of each step
 // constants. A step's pending memory access is known from the steps before it, so the code is for
@@ -1375,6 +1376,7 @@ static void DSPCompile(void)
 	}
 	DspEntryRead = rp;
 	DspEntryWrite = wp;
+	codeMemWrite();
 	struct A64 em = { .p = DspCode, .end = DspCode + SIZE / 4 };
 	struct A64* const e = &em;
 	// (The arguments: the DSP, the sound RAM, MDEC_CT, the ring buffer's mask and start, EXTS.)
@@ -1413,7 +1415,8 @@ static void DSPCompile(void)
 	a64_ldp_x_post(e, DSMAX, DSMIN, SP, 32);
 	a64_ret(e);
 	DspCodeOk = !em.full && rp == DspEntryRead && wp == DspEntryWrite;
-	__builtin___clear_cache((char*) DspCode, (char*) em.p);
+	codeMemRun();
+	codeMemFlush((char*) DspCode, (char*) em.p);
 }
 #endif
 
