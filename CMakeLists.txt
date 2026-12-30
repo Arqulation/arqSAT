@@ -114,8 +114,10 @@ add_library(arq_sat_libretro SHARED libretro/libretro.c libretro/controls.c)
 target_link_libraries(arq_sat_libretro arq_sat arqulators-libretro)
 set_target_properties(arq_sat_libretro PROPERTIES PREFIX "" C_VISIBILITY_PRESET hidden LINKER_LANGUAGE ${ARQ_SAT_LINKER_LANGUAGE})
 if(APPLE)
-	# The libretro API is all the core exports
+	# The libretro API is all the core exports: a library's name it had as well could be taken from the frontend's copy
 	target_link_options(arq_sat_libretro PRIVATE -Wl,-exported_symbol,_retro_*)
+else()
+	target_link_options(arq_sat_libretro PRIVATE -Wl,--version-script=${ARQULATORS_LINK_SCRIPT} -Wl,--no-undefined)
 endif()
 
 # arq_sat, the standalone app: Arqulators' (arqulators/app) with the core linked in, named by app.cmake
