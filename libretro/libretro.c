@@ -2035,7 +2035,10 @@ bool retro_serialize(void* data, size_t size)
 bool retro_unserialize(const void* data, size_t size)
 {
 	aheadDrop();
-	struct StateMem sm = { (uint8_t*) data, size, 0, false };
+	struct StateMem sm = { (uint8_t*) data, size, 0, false, false };
+	// (A narrow one is told by its size, with the keyboard or from before that was kept.)
+	const size_t full = retro_serialize_size();
+	sm.narrow = size == full - STATE_NARROW || size == full - STATE_NARROW - OSK_STATE_SIZE;
 	if (!loaded || !satStateAction(&sm, true)) {
 		return false;
 	}

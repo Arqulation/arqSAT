@@ -64,8 +64,14 @@ struct StateMem {
 	size_t len;
 	size_t pos;
 	bool failed;
+	bool narrow;  // from a 32-bit machine before its states were laid out as a 64-bit one's (STATE_NARROW)
 };
 void stateBytes(struct StateMem* sm, bool load, void* p, size_t n);
+// A struct with a pointer in it, at the offset at, which has 64 bits' room on every machine; narrowSize: what the
+// struct took with a pointer of 32.
+void stateWithPointer(struct StateMem* sm, bool load, void* p, size_t n, size_t at, size_t narrowSize);
+// What a narrow state is shorter by: three DMA levels, 8 each, and the VDP1's line, 4.
+#define STATE_NARROW 28
 #define STATE_VAR(sm, load, v) stateBytes((sm), (load), &(v), sizeof(v))
 // A bool from a loaded state's bytes, which may hold any value, as 0 or 1.
 static inline void stateBool(bool* b)

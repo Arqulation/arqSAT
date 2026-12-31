@@ -107,7 +107,10 @@ struct line_data {
 	struct line_vertex p[2];
 	uint16_t color;
 	int32_t ec_count;
-	TexFetchFn tffn;
+	union {
+		TexFetchFn tffn;
+		uint64_t tffnRoom;  // the struct is saved: laid out the same with 32-bit pointers
+	};
 	uint16_t CLUT[0x10];
 	uint32_t cb_or;
 	uint32_t tex_base;
@@ -123,6 +126,7 @@ struct prim_data {
 
 static uint8_t spr_w_shift_tab[8];
 static uint8_t gouraud_lut[0x40];
+_Static_assert(offsetof(struct line_data, tffn) == 40 && sizeof(struct line_data) == 88, "saved in the states");
 static struct line_data LineData;
 static struct line_inner_data LineInnerData;
 static struct prim_data PrimData;
@@ -3187,8 +3191,8 @@ void VDP1_StateAction(struct StateMem* sm, bool load)
 	STATE_VAR(sm, load, InstantDrawSanityLimit);
 	STATE_VAR(sm, load, PrimData);
 	STATE_VAR(sm, load, LineInnerData);
-	LineData.tffn = NULL;  // A host address: kept out of the state, which stays the same on every run.
-	STATE_VAR(sm, load, LineData);
+	LineData.tffnRoom = 0;  // A host address: kept out of the state, which stays the same on every run.
+	stateWithPointer(sm, load, &LineData, sizeof(LineData), offsetof(struct line_data, tffn), 84);
 	LineData.tffn = tffn;
 	if (load) {
 		stateBool(&FBDrawWhich);

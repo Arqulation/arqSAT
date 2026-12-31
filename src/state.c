@@ -26,3 +26,13 @@ void stateBytes(struct StateMem* sm, bool load, void* p, size_t n)
 	}
 	sm->pos += n;
 }
+
+void stateWithPointer(struct StateMem* sm, bool load, void* p, size_t n, size_t at, size_t narrowSize)
+{
+	if (!sm->narrow) {
+		stateBytes(sm, load, p, n);
+		return;
+	}
+	stateBytes(sm, load, p, at + 4);
+	stateBytes(sm, load, (uint8_t*) p + at + 8, narrowSize - at - 4);
+}
