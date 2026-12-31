@@ -709,7 +709,7 @@ static size_t CartTypeAt;
 // loaded: a part refused half way would leave the machine half overwritten.
 static bool stateFits(const struct StateMem* sm)
 {
-	struct StateMem measure = { NULL, 0, 0, false, sm->narrow };
+	struct StateMem measure = { NULL, 0, 0, false, sm->narrow, 0 };
 	satStateAction(&measure, false);
 	if (sm->pos > sm->len || sm->len - sm->pos < measure.pos) {
 		return false;

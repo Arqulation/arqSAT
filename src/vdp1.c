@@ -2790,9 +2790,81 @@ static void GpuErase(const int which, const uint32_t x0, const uint32_t x1, cons
 	}
 }
 
+// What goes with the scaled frame buffers a state's saving set aside.
+static struct {
+	bool erasePending, stuck;
+	int eraseWhich, eraseRect[4];
+	uint16_t eraseWord;
+} GpuAside[VDP1_GL_ASIDE];
+
+// Whether the GPU's frame buffers have something that the software's don't: a higher scale, or in Turbo
+// everything drawn (GpuSkips()).
+static bool GpuAhead(void)
+{
+	return GpuDraws() && (vdp1GlScale() > 1 || GpuSkips());
+}
+
+// Around the saving of a state that may be loaded much later: where only the GPU draws (Turbo), the state gets
+// its frame buffers, and the software's come back after. It waits for the GPU, so it's not for a state each frame.
+static uint16_t FbKept[2][0x20000];
+static bool FbSwapped;
+
+void VDP1_GpuSaveBegin(void)
+{
+	if (!GpuDraws() || !GpuSkips()) {
+		return;
+	}
+	V1Wait();
+	memcpy(FbKept, FB, sizeof(FB));
+	FbSwapped = true;
+	for (int which = 0; which < 2; which++) {
+		if (!vdp1GlRead(which, FB[which])) {
+			memcpy(FB[which], FbKept[which], sizeof(FB[which]));
+			continue;
+		}
+		// (An erase the GPU's copy is yet to get is the software's already.)
+		if (GpuErasePending && which == GpuEraseWhich && EraseYCounter != ~0U) {
+			for (uint32_t y = (uint32_t) GpuEraseRect[1]; y <= (uint32_t) GpuEraseRect[3] && y < EraseYCounter; y++) {
+				uint16_t* const row = &FB[which][(y & 0xFF) << 9];
+				uint32_t x = (uint32_t) GpuEraseRect[0];
+				do {
+					row[x & 0x1FF] = row[(x + 1) & 0x1FF] = GpuEraseWord;
+					x += 2;
+				} while (x < (uint32_t) GpuEraseRect[2]);
+			}
+		}
+	}
+}
+
+void VDP1_GpuSaveEnd(void)
+{
+	if (FbSwapped) {
+		memcpy(FB, FbKept, sizeof(FB));
+		FbSwapped = false;
+	}
+}
+
+// The state with this key (stateKey()) was saved. It has the software's frame buffers only, so the GPU's are
+// set aside, for run-ahead and the like, which load it again soon.
+void VDP1_GpuSaved(uint64_t key)
+{
+	if (!GpuAhead()) {
+		return;
+	}
+	V1Wait();
+	const int at = vdp1GlSetAside(key);
+	if (at >= 0) {
+		GpuAside[at].erasePending = GpuErasePending;
+		GpuAside[at].stuck = GpuStuck;
+		GpuAside[at].eraseWhich = GpuEraseWhich;
+		memcpy(GpuAside[at].eraseRect, GpuEraseRect, sizeof(GpuEraseRect));
+		GpuAside[at].eraseWord = GpuEraseWord;
+	}
+}
+
 // The GPU's frame buffers made the software's (a GL context current): at the start, and after a state
-// is loaded.
-void VDP1_GpuSync(void)
+// is loaded (those set aside when it was saved, if they're still kept: key is the state's, 0 for none).
+void VDP1_GpuSync(uint64_t key)
 {
 	V1Wait();
 	// (The VRAM may be another's now.)
@@ -2800,7 +2872,15 @@ void VDP1_GpuSync(void)
 	for (unsigned i = 0; i < 128; i++) {
 		VramWritten[i] = VramWrites;
 	}
-	if (vdp1GlOn()) {
+	const int at = key && GpuAhead() ? vdp1GlPutBack(key) : -1;
+	if (at >= 0) {
+		vdp1GlDisplay(!FBDrawWhich);
+		GpuErasePending = GpuAside[at].erasePending;
+		GpuStuck = GpuAside[at].stuck;
+		GpuEraseWhich = GpuAside[at].eraseWhich;
+		memcpy(GpuEraseRect, GpuAside[at].eraseRect, sizeof(GpuEraseRect));
+		GpuEraseWord = GpuAside[at].eraseWord;
+	} else if (vdp1GlOn()) {
 		vdp1GlUpload(0, FB[0]);
 		vdp1GlUpload(1, FB[1]);
 		vdp1GlDisplay(!FBDrawWhich);

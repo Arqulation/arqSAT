@@ -61,6 +61,14 @@ int vdp1GlScale(void);
 void vdp1GlUpload(int which, const uint16_t* fb);
 // Whether a texture is kept under the key (so its words needn't be made again).
 bool vdp1GlTextureKept(uint64_t key);
+// Both frame buffers as drawn (scaled) set aside under key as a state is saved, and put back when the state
+// with that key is loaded, whose own frame buffers are the software's. They return the place they're kept in, below
+// VDP1_GL_ASIDE, or -1: none.
+enum { VDP1_GL_ASIDE = 8 };
+int vdp1GlSetAside(uint64_t key);
+int vdp1GlPutBack(uint64_t key);
+// A frame buffer's words at 1x (of a scaled one, the middle of each pixel's square). False when they can't be read.
+bool vdp1GlRead(int which, uint16_t* fb);
 // Into frame buffer `which`.
 void vdp1GlDraw(int which, const struct Vdp1GlQuad* q);
 // At 1x the GPU can draw a command's own lines, pixel for pixel as the VDP1 does, where it has compute

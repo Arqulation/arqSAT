@@ -1200,7 +1200,7 @@ static void gpuStart(GfxDevice* device, const char* error)
 		}
 		return;
 	}
-	VDP1_GpuSync();
+	VDP1_GpuSync(0);
 }
 
 static void glReset(void)
@@ -1549,7 +1549,7 @@ bool retro_load_game(const struct retro_game_info* info)
 	lineWidths = calloc((size_t) 576 * glScale, sizeof(int32_t));
 	lastW = lastH = 0;
 	if (cpuScaled) {
-		VDP1_GpuSync();
+		VDP1_GpuSync(0);
 	}
 	free(aheadRam);
 	aheadRam = aheadOn() ? calloc(2, sizeof(*aheadRam)) : NULL;
@@ -1888,9 +1888,14 @@ static void aheadRun(void)
 	aheadPending = true;
 }
 
+// The frames run since a state was saved that wasn't run-ahead's or netplay's, up to SAVES_APART.
+enum { SAVES_APART = 60 };
+static int framesSinceSave = SAVES_APART;
+
 void retro_run(void)
 {
 	aheadWait();
+	framesSinceSave = MIN(framesSinceSave + 1, SAVES_APART);
 	if (backupPending) {
 		backupPending = false;
 		backupReady();
@@ -2008,7 +2013,7 @@ size_t retro_serialize_size(void)
 		return 0;
 	}
 	aheadWait();
-	struct StateMem sm = { NULL, 0, 0, false };
+	struct StateMem sm = { NULL, 0, 0, false, false, 0 };
 	satStateAction(&sm, false);
 	return sm.pos + sizeof(struct FieldState) + OSK_STATE_SIZE;
 }
@@ -2016,14 +2021,25 @@ size_t retro_serialize_size(void)
 bool retro_serialize(void* data, size_t size)
 {
 	aheadWait();
-	struct StateMem sm = { data, size, 0, false };
-	if (!loaded || !satStateAction(&sm, false)) {
+	struct StateMem sm = { data, size, 0, false, false, 0 };
+	if (!loaded) {
 		return false;
 	}
+	// (Run-ahead's and netplay's states are loaded again soon, or must be the same from both players.)
+	int context = RETRO_SAVESTATE_CONTEXT_NORMAL;
+	const bool kept = !environ_cb(RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT, &context) || context == RETRO_SAVESTATE_CONTEXT_NORMAL;
+	// (Reading the GPU's picture back takes milliseconds: not for rewind's, which come one after another.)
+	if (kept && framesSinceSave >= SAVES_APART) {
+		VDP1_GpuSaveBegin();
+	}
+	framesSinceSave = kept ? 0 : framesSinceSave;
+	const bool saved = satStateAction(&sm, false);
+	VDP1_GpuSaveEnd();
+	if (!saved) {
+		return false;
+	}
+	VDP1_GpuSaved(stateKey(&sm));
 	if (sm.pos <= size && size - sm.pos >= sizeof(struct FieldState)) {
-		// (Run-ahead's and netplay's states are loaded again soon, or must be the same from both players.)
-		int context = RETRO_SAVESTATE_CONTEXT_NORMAL;
-		const bool kept = !environ_cb(RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT, &context) || context == RETRO_SAVESTATE_CONTEXT_NORMAL;
 		fieldSave((uint8_t*) data + sm.pos, kept, context != RETRO_SAVESTATE_CONTEXT_RUNAHEAD_SAME_INSTANCE);
 		if (size - sm.pos - sizeof(struct FieldState) >= OSK_STATE_SIZE) {
 			oskSave((uint8_t*) data + sm.pos + sizeof(struct FieldState));
@@ -2035,7 +2051,7 @@ bool retro_serialize(void* data, size_t size)
 bool retro_unserialize(const void* data, size_t size)
 {
 	aheadDrop();
-	struct StateMem sm = { (uint8_t*) data, size, 0, false, false };
+	struct StateMem sm = { (uint8_t*) data, size, 0, false, false, 0 };
 	// (A narrow one is told by its size, with the keyboard or from before that was kept.)
 	const size_t full = retro_serialize_size();
 	sm.narrow = size == full - STATE_NARROW || size == full - STATE_NARROW - OSK_STATE_SIZE;
@@ -2043,7 +2059,7 @@ bool retro_unserialize(const void* data, size_t size)
 		return false;
 	}
 	backupPending = false;
-	VDP1_GpuSync();
+	VDP1_GpuSync(stateKey(&sm));
 	const size_t rest = sm.pos <= size ? size - sm.pos : 0;
 	fieldLoad(sm.data + sm.pos, rest);
 	const bool keyboard = rest >= sizeof(struct FieldState) + OSK_STATE_SIZE;
