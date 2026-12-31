@@ -73,6 +73,7 @@ static bool sharedSystem;
 static uint32_t* pixels;
 static int32_t* lineWidths;
 static uint32_t* out;
+static uint32_t* overWhite;  // keyboardOver's (made when first needed)
 static int16_t sound[2 * 4096];
 static int lastW, lastH;
 // The picture's resolution: the GPU renderer's, or the software renderer's (cpuScaled: its sprites and
@@ -300,6 +301,14 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"How two thumbs type on the on-screen keyboard. Sticks: each moves over its half, L2 and R2 press. Buttons: the "
 		"D-pad moves over the left half, A B X Y over the right one, L and R press.",
 		NULL, "input", CHOICES({ "Sticks", NULL }, { "Buttons", NULL }), "Sticks" },
+	{ "arq_sat_osk_type", "Keyboard Typing Buttons", NULL,
+		"Which buttons press the on-screen keyboard's highlighted keys. Auto is L2 and R2 with the sticks, L and R with "
+		"Two-Thumb Typing on Buttons. The other two then do what these did.",
+		NULL, "input", CHOICES({ "auto", "Auto" }, { "l_r", "L and R" }, { "l2_r2", "L2 and R2" }), "auto" },
+	{ "arq_sat_osk_opacity", "Keyboard Opacity", NULL, "How much of the picture the on-screen keyboard's keys hide.",
+		NULL, "input", CHOICES(OSK_OPACITY_VALUES), "50" },
+	{ "arq_sat_osk_place", "Keyboard Position", NULL, "Where on the picture the on-screen keyboard opens. While it's open, R3 or its arrow moves it to the other end.",
+		NULL, "input", CHOICES({ "bottom", "Bottom" }, { "top", "Top" }), "bottom" },
 	{ "arq_sat_midframe_input", "Mid-frame Input", NULL,
 		"On reads the controllers again in each frame's vertical blank, as Mednafen does: a little less lag in some games.",
 		NULL, "input", CHOICES({ "Off", NULL }, { "On", NULL }), "Off" },
@@ -794,11 +803,27 @@ static void aheadWait(void)
 	pthread_mutex_unlock(&aheadLock);
 }
 
-// The on-screen keyboard over a picture of its own (opacity: how much of it the keys hide): the first row it's on.
-static int keyboardDrawn(uint32_t* p, int w, int h, unsigned opacity)
+// The on-screen keyboard over the GPU's lines. The picture shows through its keys but not through their edges
+// and letters, so it's drawn over black and over white: the difference is how much each pixel lets through.
+static void keyboardOver(int w, int h, GfxTexture* target)
 {
-	oskOpacity(opacity);
-	return (int) oskDraw32(p, w, w, h);
+	if (!overWhite) {
+		overWhite = malloc((size_t) 704 * 576 * glScale * glScale * sizeof(uint32_t));
+		if (!overWhite) {
+			return;
+		}
+	}
+	const size_t pixelCount = (size_t) w * h;
+	memset(out, 0, pixelCount * sizeof(uint32_t));
+	memset(overWhite, 0xFF, pixelCount * sizeof(uint32_t));
+	oskDraw32(overWhite, w, w, h);
+	const int edge = (int) oskDraw32(out, w, w, h);
+	const int first = oskIsAtTop() ? 0 : edge, end = oskIsAtTop() ? edge : h;
+	for (size_t i = (size_t) first * w; i < (size_t) end * w; i++) {
+		const uint32_t through = (overWhite[i] >> 8 & 0xFF) - (out[i] >> 8 & 0xFF);
+		out[i] = (out[i] & 0xFFFFFF) | (0xFF - through) << 24;
+	}
+	vdp1GlShowOver(out, w, h, first, end, target);
 }
 
 // The rows of the last field drawn, which an interlaced picture shows between the next one's: where they are,
@@ -1535,6 +1560,8 @@ bool retro_load_game(const struct retro_game_info* info)
 	lastField.pixels = NULL;
 	free(pixels);
 	free(out);
+	free(overWhite);
+	overWhite = NULL;
 	for (int i = 0; i < 2; i++) {
 		free(shown[i].pixels);
 		free(shown[i].lineWidths);
@@ -1853,7 +1880,7 @@ static void aheadShow(const struct Shown* s)
 		for (int y = 0; y < s->h; y++) {
 			memcpy(out + (size_t) y * s->w, (const uint8_t*) s->picture + (size_t) y * s->pitch, s->w * sizeof(uint32_t));
 		}
-		keyboardDrawn(out, s->w, s->h, 75);
+		oskDraw32(out, s->w, s->w, s->h);
 		video_cb(out, s->w, s->h, s->w * sizeof(uint32_t));
 	} else {
 		video_cb(s->picture, s->w, s->h, s->pitch);
@@ -1941,7 +1968,7 @@ void retro_run(void)
 	if (onCpu && !asIs) {
 		picture(&f, out, &w, &h, true);
 		if (!onGpu) {
-			keyboardDrawn(out, w, h, 75);
+			oskDraw32(out, w, w, h);
 		}
 	}
 	if (target && vdp1GlOn()) {
@@ -1950,9 +1977,8 @@ void retro_run(void)
 		}
 		if (onGpu) {
 			vdp2GlCompose(comp, w, h, target, onCpu);
-			// (Over the GPU's lines, so nothing of them shows through.)
 			if (oskOpen()) {
-				vdp1GlShowOver(out, w, h, keyboardDrawn(out, w, h, 100), target);
+				keyboardOver(w, h, target);
 			}
 		}
 		pictureGiven(target);

@@ -19,6 +19,7 @@
 #include "vdp1points.vert.h"
 #include "fetch_vdp1points.frag.h"
 #include "fine_vdp1.frag.h"
+#include "over_show.frag.h"
 #include "vdp1resolve.frag.h"
 #include "wide_vdp1lines.comp.h"
 #include "wide_vdp1resolve.frag.h"
@@ -166,19 +167,23 @@ enum { ASIDE_BYTES = 64 << 20 };
 // The finished picture, on its way into the frontend's.
 static struct {
 	GfxProgram* program;
+	GfxProgram* over;
 	GfxTexture* tex;
 	int w, h;
 } P;
 
-bool vdp1GlShowOver(const uint32_t* pixels, int w, int h, int top, GfxTexture* target)
+// The picture's rows from first to before end into target: all there is in it, or over what it has.
+static bool show(const uint32_t* pixels, int w, int h, int first, int end, bool over, GfxTexture* target)
 {
-	if (!D || !target || top >= h) {
+	if (!D || !target || first >= end) {
 		return false;
 	}
-	if (!P.program) {
-		P.program = gfxCreateProgram(D, &(struct GfxProgramInfo) { .vertex = GFX_CODE(show_vert), .fragment = GFX_CODE(show_frag),
-		                                                          .bindings = { GFX_BIND_TEXTURE }, .name = "arqSAT picture" });
-		if (!P.program) {
+	GfxProgram** const program = over ? &P.over : &P.program;
+	if (!*program) {
+		const struct GfxCode whole = GFX_CODE(show_frag), through = GFX_CODE(over_show_frag);
+		*program = gfxCreateProgram(D, &(struct GfxProgramInfo) { .vertex = GFX_CODE(show_vert), .fragment = over ? through : whole,
+		                                                         .bindings = { GFX_BIND_TEXTURE }, .name = over ? "arqSAT keyboard" : "arqSAT picture" });
+		if (!*program) {
 			return false;
 		}
 	}
@@ -196,11 +201,12 @@ bool vdp1GlShowOver(const uint32_t* pixels, int w, int h, int top, GfxTexture* t
 	}
 	flush();
 	passOff();
-	gfxUploadTexture(D, P.tex, 0, top, w, h - top, pixels + (size_t) top * w, 0);
-	gfxBeginPass(D, &(struct GfxPass) { .colors = { { target, top ? GFX_LOAD : GFX_DISCARD, false, { 0 } } }, .area = { 0, 0, w, h } });
+	gfxUploadTexture(D, P.tex, 0, first, w, end - first, pixels + (size_t) first * w, 0);
+	gfxBeginPass(D, &(struct GfxPass) { .colors = { { target, over ? GFX_LOAD : GFX_DISCARD, false, { 0 } } }, .area = { 0, 0, w, h } });
 	gfxViewport(D, 0, 0, (float) w, (float) h);
-	gfxScissor(D, 0, top, w, h - top);
-	gfxUse(D, P.program, &(struct GfxState) { 0 });
+	gfxScissor(D, 0, first, w, end - first);
+	gfxUse(D, *program, &(struct GfxState) { .blend = over, .colorSrc = GFX_ONE, .colorDst = GFX_ONE_MINUS_SRC_ALPHA,
+	                                         .alphaSrc = GFX_ONE, .alphaDst = GFX_ONE_MINUS_SRC_ALPHA });
 	gfxBindTexture(D, 0, P.tex, (struct GfxSampler) { 0 });
 	gfxDraw(D, 3, 0);
 	gfxEndPass(D);
@@ -209,7 +215,12 @@ bool vdp1GlShowOver(const uint32_t* pixels, int w, int h, int top, GfxTexture* t
 
 bool vdp1GlShow(const uint32_t* pixels, int w, int h, GfxTexture* target)
 {
-	return vdp1GlShowOver(pixels, w, h, 0, target);
+	return show(pixels, w, h, 0, h, false, target);
+}
+
+bool vdp1GlShowOver(const uint32_t* pixels, int w, int h, int first, int end, GfxTexture* target)
+{
+	return show(pixels, w, h, first, end, true, target);
 }
 
 bool vdp1GlInit(GfxDevice* device, int scale, char* error, size_t errorSize)
@@ -325,7 +336,7 @@ void vdp1GlShutdown(void)
 				gfxDestroyTexture(D, textures[i]);
 			}
 		}
-		GfxProgram* programs[] = { G.program, G.fineProgram, C.program, P.program, X.stepper, X.points, X.fetching, X.resolve };
+		GfxProgram* programs[] = { G.program, G.fineProgram, C.program, P.program, P.over, X.stepper, X.points, X.fetching, X.resolve };
 		for (size_t i = 0; i < sizeof programs / sizeof *programs; i++) {
 			if (programs[i]) {
 				gfxDestroyProgram(D, programs[i]);

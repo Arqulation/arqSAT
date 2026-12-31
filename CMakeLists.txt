@@ -97,6 +97,8 @@ arqulators_spirv(arq_sat src/shaders/vdp1.vert src/shaders/vdp1.frag src/shaders
 arqulators_spirv(arq_sat src/shaders/vdp1points.frag DEFINES FETCH PREFIX fetch_)
 # vdp1.frag again as fine_vdp1.frag.h, also keeping what Gouraud shading's rounding took off
 arqulators_spirv(arq_sat src/shaders/vdp1.frag DEFINES FINE PREFIX fine_)
+# show.frag again as over_show.frag.h, for a picture that what's under it shows through
+arqulators_spirv(arq_sat src/shaders/show.frag DEFINES OVER PREFIX over_)
 # The lines' stepping and resolve again as wide_*, keeping each pixel's word with its winner in 64 bits
 # (Vulkan's 64-bit atomics, where the GPU has them)
 arqulators_spirv(arq_sat src/shaders/vdp1lines.comp src/shaders/vdp1resolve.frag DEFINES WIDE PREFIX wide_)

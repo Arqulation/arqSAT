@@ -94,8 +94,9 @@ bool vdp1GlLine(int line, int width, uint16_t* rows);
 // picture (gfxGlScreen's or gfxVkPicture's), for a frontend that shows what the core draws. Works once
 // vdp1GlInit() has the device, whether or not the rest of it succeeded.
 bool vdp1GlShow(const uint32_t* pixels, int w, int h, GfxTexture* target);
-// Only its rows from top on, over what target has.
-bool vdp1GlShowOver(const uint32_t* pixels, int w, int h, int top, GfxTexture* target);
+// Its rows from first to before end over what target has, their top byte how much of that each pixel hides, its
+// colour already multiplied by it.
+bool vdp1GlShowOver(const uint32_t* pixels, int w, int h, int first, int end, GfxTexture* target);
 
 struct Vdp2Compose;
 // The frame's lines left for the GPU (vdp2_render.h) mixed with the displayed frame buffer's sprites
