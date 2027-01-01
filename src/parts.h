@@ -159,7 +159,7 @@ void CDB_Reset(bool powering_up);
 sscpu_timestamp_t CDB_Update(sscpu_timestamp_t timestamp);
 void CDB_ResetTS(void);
 void CDB_GetCDDA(uint16_t* outbuf);
-void CDB_SetClockRatio(uint32_t ratio);
+void CDB_SetClockRatio(uint64_t ratio);
 void CDB_ResetCD(void);
 void CDB_SetCDActive(bool active);
 void CDB_StateAction(struct StateMem* sm, bool load);

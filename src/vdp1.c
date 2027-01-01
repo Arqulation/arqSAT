@@ -2731,8 +2731,8 @@ sscpu_timestamp_t VDP1_Update(sscpu_timestamp_t timestamp)
 		SS_DBG(SS_DBG_WARNING | SS_DBG_VDP1, "[VDP1] [BUG] timestamp(%d) < lastts(%d)\n", timestamp, lastts);
 		timestamp = lastts;
 	}
-	int32_t cycles = timestamp - lastts;
-	lastts = timestamp;
+	int32_t cycles = satToChip(timestamp - lastts);
+	lastts = timestamp - satChipRest(timestamp - lastts);
 
 	CycleCounter += cycles;
 	if (CycleCounter > VDP1_UpdateTimingGran) {
@@ -2743,7 +2743,7 @@ sscpu_timestamp_t VDP1_Update(sscpu_timestamp_t timestamp)
 	} else if (DrawingActive) {
 		DoDrawing();
 	}
-	return timestamp + (DrawingActive ? MAX(VDP1_UpdateTimingGran, 0 - CycleCounter) : VDP1_IdleTimingGran);
+	return timestamp + satFromChip(DrawingActive ? MAX(VDP1_UpdateTimingGran, 0 - CycleCounter) : VDP1_IdleTimingGran);
 }
 
 // The minimum x amount of the draw-clear is 2 (16-bit units) for normal and 8 bpp, 8 for rotation;
@@ -2938,7 +2938,7 @@ void VDP1_SetHBVB(sscpu_timestamp_t event_timestamp, bool new_hb_status, bool ne
 			// The v-blank erase runs at once at the end of v-blank (Mednafen: not strictly
 			// accurate; side effects only with the debugger and reset).
 			if (FBVBEraseActive) {
-				int32_t count = event_timestamp - FBVBEraseLastTS;
+				int32_t count = satToChip(event_timestamp - FBVBEraseLastTS);
 				uint32_t y = EraseParams.y_start;
 				uint32_t x = EraseParams.x_start;
 				bool cut = false;
@@ -3143,7 +3143,7 @@ static INLINE void WriteReg(const unsigned which, const uint16_t value)
 			if (CycleCounter < 0) {
 				CycleCounter = 0;
 			}
-			nt = SH7095_mem_timestamp + VDP1_IdleTimingGran;
+			nt = SH7095_mem_timestamp + satFromChip(VDP1_IdleTimingGran);
 			SS_DBG(SS_DBG_WARNING | SS_DBG_VDP1, "[VDP1] Program forced termination of VDP1 drawing.\n");
 		}
 		break;

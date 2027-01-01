@@ -333,10 +333,13 @@ static int32_t MasterClockHz;
 static int64_t UpdateInputLastBigTS;
 void (*satMidFrameInput)(void);
 
+int32_t satClock = 4;
+
 static void UpdateSMPCInput(const sscpu_timestamp_t timestamp)
 {
-	const int32_t elapsed_time = (((int64_t) timestamp * cur_clock_div * 1000 * 1000) - UpdateInputLastBigTS) / MasterClockHz;
-	UpdateInputLastBigTS += (int64_t) elapsed_time * MasterClockHz;
+	const int64_t hz = (int64_t) MasterClockHz * satClock / 4;
+	const int32_t elapsed_time = (int32_t) ((((int64_t) timestamp * cur_clock_div * 1000 * 1000) - UpdateInputLastBigTS) / hz);
+	UpdateInputLastBigTS += elapsed_time * hz;
 	SMPC_UpdateInput(elapsed_time);
 }
 

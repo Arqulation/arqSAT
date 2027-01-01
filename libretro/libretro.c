@@ -202,6 +202,12 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"Exact follows the hardware's timing. Balanced and Fast loosen it for speed. Turbo is inaccurate: it drops "
 		"timing the others keep. Applies when a game next starts.",
 		NULL, "system", CHOICES({ "Exact", NULL }, { "Balanced", NULL }, { "Fast", NULL }, { "Fastest", "Turbo" }), "Fast" },
+	{ "arq_sat_cpu_clock", "CPU Clock", NULL,
+		"The speed of the console's two main CPUs. Above 100%, games that slow down may run smoother, but need a "
+		"faster device. Below it, they may slow down more. Some games misbehave at anything but 100%. Everyone in "
+		"netplay needs the same.",
+		NULL, "system", CHOICES({ "25%", NULL }, { "50%", NULL }, { "75%", NULL }, { "100%", NULL }, { "125%", NULL }, { "150%", NULL }, { "175%", NULL }, { "200%", NULL },
+			{ "225%", NULL }, { "250%", NULL }, { "275%", NULL }, { "300%", NULL }, { "325%", NULL }, { "350%", NULL }, { "375%", NULL }, { "400%", NULL }), "100%" },
 	{ "arq_sat_region", "System Region", "Region", "Auto takes the disc's. Applies when a game next starts.",
 		NULL, "system", CHOICES({ "Auto", NULL }, { "Japan", NULL }, { "North America", NULL }, { "Europe", NULL }), "Auto" },
 	{ "arq_sat_bios", "BIOS", NULL,
@@ -932,6 +938,11 @@ static int optionNumber(const char* key, int otherwise)
 	return v ? atoi(v) : otherwise;
 }
 
+static void applyClock(void)
+{
+	satClock = MIN(MAX(optionNumber("arq_sat_cpu_clock", 100) / 25, 1), 16);
+}
+
 static void applyVideoOptions(void)
 {
 	const int first = optionNumber(pal ? "arq_sat_first_line_pal" : "arq_sat_first_line", 0);
@@ -1526,6 +1537,7 @@ bool retro_load_game(const struct retro_game_info* info)
 	}
 	BackupRAM_Dirty = false;
 	backupPending = true;
+	applyClock();
 	applyVideoOptions();
 	// The picture's buffers, for the OpenGL renderer's resolution when the frontend gives a context.
 	glScale = 1;
@@ -1929,6 +1941,7 @@ void retro_run(void)
 	}
 	bool updated = false;
 	if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated) && updated) {
+		applyClock();
 		applyVideoOptions();
 		applyInputOptions();
 	}

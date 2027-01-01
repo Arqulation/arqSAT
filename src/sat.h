@@ -101,6 +101,16 @@ extern int satMode;
 
 int satModeNamed(const char* name);
 
+// The SH-2s' clock, in quarters of the console's (4: as it is; 1 to 16). Timestamps are its cycles, so a faster one
+// has more of them in a frame: the other chips, which keep their own speed, turn a time that passed into theirs with
+// satToChip(), and one of theirs to wait for into timestamps with satFromChip(). The SCU's DMA, and the SH-2s' own
+// timers, go with the SH-2s. Any time between frames.
+extern int32_t satClock;
+static inline int32_t satToChip(int32_t time) { return (int32_t) ((int64_t) time * 4 / satClock); }
+// What satToChip() leaves over, in timestamps, for the next time.
+static inline int32_t satChipRest(int32_t time) { return (int32_t) ((int64_t) time * 4 % satClock / 4); }
+static inline int32_t satFromChip(int32_t clocks) { return (int32_t) (((int64_t) clocks * satClock + 3) / 4); }
+
 // Debug output (SATDBG=mask).
 extern uint32_t ss_dbg_mask;
 void SS_DBG(uint32_t which, const char* format, ...) __attribute__((format(printf, 2, 3)));
