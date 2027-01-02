@@ -411,7 +411,6 @@ void retro_set_controller_port_device(unsigned port, unsigned device)
 	controlsSetDevice(port, device);
 }
 void retro_init(void) {}
-void retro_deinit(void) {}
 
 static const char* option(const char* key)
 {
@@ -1642,6 +1641,22 @@ void retro_unload_game(void)
 	stvUnload();
 	oskUse(NULL, 0);
 	loaded = false;
+}
+
+// The picture's buffers, which a load only replaces.
+void retro_deinit(void)
+{
+	free(pixels);
+	free(out);
+	free(lineWidths);
+	pixels = out = NULL;
+	lineWidths = NULL;
+	for (int i = 0; i < 2; i++) {
+		free(shown[i].out);
+		shown[i].out = NULL;
+	}
+	free(aheadRam);
+	aheadRam = NULL;
 }
 
 unsigned retro_get_region(void)
