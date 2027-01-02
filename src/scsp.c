@@ -2244,7 +2244,21 @@ void SOUND_StateAction(struct StateMem* sm, bool load)
 	next_scsp_time += SoundCPU.timestamp;
 	run_until_time += (int64_t) SoundCPU.timestamp << 32;
 	stateBytes(sm, load, &SoundCPU, offsetof(struct M68K, Revision_E));
-	stateBytes(sm, load, &SCSP, offsetof(__typeof__(SCSP), RAM) + 262144 * sizeof(uint16_t));
+	const size_t scsp_bytes = offsetof(__typeof__(SCSP), RAM) + 262144 * sizeof(uint16_t);
+	if (load) {
+		stateBytes(sm, true, &SCSP, scsp_bytes);
+	} else {
+		// These fields cache the decoded program, which is rebuilt on load.
+		// Keep their slots for old states, but don't capture live cache values.
+		enum {
+			CACHE_START = offsetof(__typeof__(SCSP), DSP.MPROG_Dirty),
+			CACHE_END = offsetof(__typeof__(SCSP), DSP.Len) + sizeof(SCSP.DSP.Len),
+		};
+		uint8_t cache_bytes[CACHE_END - CACHE_START] = { 0 };
+		stateBytes(sm, false, &SCSP, CACHE_START);
+		stateBytes(sm, false, cache_bytes, sizeof(cache_bytes));
+		stateBytes(sm, false, (uint8_t*) &SCSP + CACHE_END, scsp_bytes - CACHE_END);
+	}
 	if (load) {
 		QuietSlots = 0;
 		SoundCPU.XPending &= XPENDING_MASK__VALID;
