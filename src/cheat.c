@@ -60,21 +60,32 @@ bool cheatAdd(const char* codes)
 			continue;
 		}
 		char* end;
-		const unsigned long code = strtoul(p, &end, 16);
-		if (end - p != 8) {
+		unsigned long long code = strtoull(p, &end, 16);
+		// XXXXXXXXYYYY, written without the space, is one code and its value
+		const bool joined = end - p == 12;
+		if (end - p != 8 && !joined) {
 			CheatCount = first;
 			return false;
 		}
 		p = end;
-		while (*p && !isxdigit((unsigned char) *p)) {
-			p++;
+		unsigned long value = code & 0xFFFF;
+		if (joined) {
+			code >>= 16;
+		} else {
+			while (*p && !isxdigit((unsigned char) *p)) {
+				p++;
+			}
+			value = strtoul(p, &end, 16);
+			if (end - p != 4) {
+				CheatCount = first;
+				return false;
+			}
+			p = end;
 		}
-		const unsigned long value = strtoul(p, &end, 16);
-		if (end - p != 4 || !add((uint32_t) code, (uint16_t) value, 0, 0)) {
+		if (!add((uint32_t) code, (uint16_t) value, 0, 0)) {
 			CheatCount = first;
 			return false;
 		}
-		p = end;
 	}
 	return true;
 }
